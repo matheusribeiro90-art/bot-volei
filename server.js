@@ -6,8 +6,9 @@ const cron = require('node-cron');
 const app = express();
 const port = process.env.PORT || 3000;
 
-let sock;
+let sock = null;
 let qrCodeData = '';
+let isConnected = false;
 
 // ==========================================
 // LISTA ÚNICA E OFICIAL DE MENSALISTAS (18 NOMES)
@@ -69,6 +70,7 @@ async function connectToWhatsApp() {
     }
 
     if (connection === 'close') {
+      isConnected = false;
       const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
       console.log('Conexão fechada. Reconectando...', shouldReconnect);
       if (shouldReconnect) {
@@ -76,6 +78,7 @@ async function connectToWhatsApp() {
       }
     } else if (connection === 'open') {
       console.log('WhatsApp conectado com sucesso!');
+      isConnected = true;
       qrCodeData = '';
     }
   });
@@ -90,15 +93,21 @@ app.get('/', (req, res) => {
 
 // ROTA QR CODE
 app.get('/qrcode', (req, res) => {
-  if (qrCodeData) {
+  if (isConnected) {
+    res.send('<h2>WhatsApp já está conectado com sucesso!</h2>');
+  } else if (qrCodeData) {
     res.send(`<h2>Escaneie o QR Code abaixo:</h2><img src="${qrCodeData}"/>`);
   } else {
-    res.send('<h2>WhatsApp já está conectado ou gerando QR Code... Recarregue a página em alguns segundos.</h2>');
+    res.send('<h2>Aguardando geração do QR Code... Recarregue a página em alguns segundos.</h2>');
   }
 });
 
 // FUNÇÃO PARA ENVIAR LISTA SEMANAL
 async function dispararListaSemanal() {
+  if (!sock || !isConnected) {
+    throw new Error('WhatsApp não está conectado no momento. Acesse /qrcode para conectar.');
+  }
+
   const dataQuarta = getProximaQuarta();
   
   let mensagem = `Voleizinho quarta (${dataQuarta})\n`;
@@ -122,6 +131,10 @@ async function dispararListaSemanal() {
 
 // FUNÇÃO PARA ENVIAR LISTA DE RENOVAÇÃO
 async function dispararListaRenovacao() {
+  if (!sock || !isConnected) {
+    throw new Error('WhatsApp não está conectado no momento. Acesse /qrcode para conectar.');
+  }
+
   const meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
   const mesAtual = meses[new Date().getMonth()];
 
@@ -140,22 +153,24 @@ async function dispararListaRenovacao() {
   await sock.sendMessage(JID_GRUPO, { text: mensagem });
 }
 
-// ROTAS PARA DISPARO MANUAL (POST E GET PARA FACILITAR)
+// ROTAS PARA DISPARO MANUAL (POST E GET)
 app.all('/send-lista', async (req, res) => {
   try {
     await dispararListaSemanal();
-    res.json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
+    res.json({ status: 'Sucesso', mensagem: 'Lista semanal enviada com sucesso!' });
   } catch (error) {
-    res.status(500).json({ status: 'Erro', erro: error.message });
+    console.error('Erro ao enviar lista semanal:', error.message);
+    res.status(500).json({ status: 'Erro', detalhe: error.message });
   }
 });
 
 app.all('/send-renovacao', async (req, res) => {
   try {
     await dispararListaRenovacao();
-    res.json({ status: 'Sucesso', mensagem: 'Lista de renovação enviada!' });
+    res.json({ status: 'Sucesso', mensagem: 'Lista de renovação enviada com sucesso!' });
   } catch (error) {
-    res.status(500).json({ status: 'Erro', erro: error.message });
+    console.error('Erro ao enviar lista de renovação:', error.message);
+    res.status(500).json({ status: 'Erro', detalhe: error.message });
   }
 });
 
@@ -163,13 +178,13 @@ app.all('/send-renovacao', async (req, res) => {
 // Segunda-feira às 12:00
 cron.schedule('0 12 * * 1', () => {
   console.log('Executando envio automático da lista semanal...');
-  dispararListaSemanal();
+  dispararListaSemanal().catch(err => console.error('Erro no cron semanal:', err.message));
 });
 
 // Primeiro sábado do mês às 10:00
 cron.schedule('0 10 1-7 * 6', () => {
   console.log('Executando envio automático da lista de renovação...');
-  dispararListaRenovacao();
+  dispararListaRenovacao().catch(err => console.error('Erro no cron de renovação:', err.message));
 });
 
 app.listen(port, () => {

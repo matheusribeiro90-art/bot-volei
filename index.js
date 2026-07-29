@@ -97,21 +97,28 @@ async function usePostgresAuthState() {
 }
 
 // =========================================================================
-// MENSALISTAS E GRUPO
+// LISTA ÚNICA E PRINCIPAL DE MENSALISTAS
 // =========================================================================
 
-const MENSALISTAS_SEMANAL = [
-    'Samarone', 'Caíque', 'Pedro Schetinni', 'Katia', 'Deivid',
-    'Henrique', 'Aline', 'Giovanni', 'Max', 'Cici',
-    'Samuel', 'Renan', 'Thais', 'Isabela', 'Luan',
-    'Ramon', 'Rachel', 'Naru'
-];
-
-const MENSALISTAS_RENOVACAO = [
-    'Samarone', 'Caique', 'Pedro Schetinni', 'Giovanni', 'Tiago Lanni',
-    'Henrique', 'Aline', 'Luis Souza', 'Katia', 'Deivid',
-    'Samuel', 'Renan', 'Thais', 'Isabela', 'Luan',
-    'Cici', 'Ramon', 'Italo'
+const MENSALISTAS = [
+    'Samarone', 
+    'Caíque', 
+    'Pedro Schetinni', 
+    'Katia', 
+    'Deivid',
+    'Henrique', 
+    'Aline', 
+    'Giovanni', 
+    'Max', 
+    'Cici',
+    'Samuel', 
+    'Renan', 
+    'Thais', 
+    'Isabela', 
+    'Luan',
+    'Ramon', 
+    'Rachel', 
+    'Naru'
 ];
 
 const GRUPO_JID = '120363430234145988@g.us'; 
@@ -156,7 +163,7 @@ async function connectToWhatsApp() {
 
 function obterProximaQuarta() {
     const hoje = new Date();
-    const diaDaSemana = hoje.getDay(); // 0: Dom, 1: Seg, 2: Ter, 3: Qua, ...
+    const diaDaSemana = hoje.getDay();
     let diasAteQuarta = 3 - diaDaSemana;
     if (diasAteQuarta <= 0) {
         diasAteQuarta += 7;
@@ -186,7 +193,7 @@ function gerarTextoListaSemanal() {
     texto += `PIX: 107.917.826-03\n\n`;
     texto += `*• - Pagar ate a segunda pelada do mês*\n`;
 
-    MENSALISTAS_SEMANAL.forEach((nome, index) => {
+    MENSALISTAS.forEach((nome, index) => {
         texto += `${index + 1}. *${nome}*\n`;
     });
 
@@ -202,7 +209,7 @@ function gerarTextoListaRenovacao() {
 
     let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
 
-    MENSALISTAS_RENOVACAO.forEach((nome, index) => {
+    MENSALISTAS.forEach((nome, index) => {
         texto += `${index + 1}. *${nome}*\n`;
     });
 

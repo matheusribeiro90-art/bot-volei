@@ -1,213 +1,177 @@
-const express = require('express');
 const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const express = require('express');
+const qrcode = require('qrcode');
 const cron = require('node-cron');
-const QRCode = require('qrcode');
 
 const app = express();
-app.use(express.json());
-
-const PORT = process.env.PORT || 3000;
-
-// Variavel global para armazenar a imagem do QR Code
-let qrCodeImage = '';
-
-// =========================================================================
-// LISTA DE MENSALISTAS DE VOLEI (18 Jogadores)
-// =========================================================================
-const MENSALISTAS_PADRAO = [
-    'Samarone',
-    'Caíque',
-    'Pedro Schetinni',
-    'Katia',
-    'Deivid',
-    'Henrique',
-    'Aline',
-    'Giovanni',
-    'Max',
-    'Cici',
-    'Samuel',
-    'Renan',
-    'Thais',
-    'Isabela',
-    'Luan',
-    'Ramon',
-    'Rachel',
-    'Naru'
-];
-
-// ID do Grupo do WhatsApp
-const GRUPO_JID = '120363430234145988@g.us'; 
+const port = process.env.PORT || 3000;
 
 let sock;
+let qrCodeData = '';
 
+// ==========================================
+// LISTA ÚNICA E OFICIAL DE MENSALISTAS (18 NOMES)
+// ==========================================
+const mensalistas = [
+  "Samarone",
+  "Caique",
+  "Pedro Schetinni",
+  "Katia",
+  "Deivid",
+  "Henrique",
+  "Aline",
+  "Giovanni",
+  "Max",
+  "Cici",
+  "Samuel",
+  "Renan",
+  "Thais",
+  "Isabela",
+  "Luan",
+  "Ramon",
+  "Rachel",
+  "Naru"
+];
+
+const JID_GRUPO = '120363430234145988@g.us';
+
+// Função para pegar a data da próxima quarta-feira (DD/MM)
+function getProximaQuarta() {
+  const hoje = new Date();
+  const diaSemana = hoje.getDay(); // 0 = Dom, 1 = Seg, ... 3 = Qua
+  const diasAteQuarta = (3 - diaSemana + 7) % 7;
+  const quarta = new Date(hoje);
+  quarta.setDate(hoje.getDate() + diasAteQuarta);
+
+  const dia = String(quarta.getDate()).padStart(2, '0');
+  const mes = String(quarta.getMonth() + 1).padStart(2, '0');
+  return `${dia}/${mes}`;
+}
+
+// Conexão com o WhatsApp
 async function connectToWhatsApp() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info');
+  const { state, saveCreds } = await useMultiFileAuthState('auth_info');
 
-    sock = makeWASocket({
-        auth: state,
-        printQRInTerminal: false
-    });
+  sock = makeWASocket({
+    auth: state,
+    printQRInTerminal: true
+  });
 
-    sock.ev.on('creds.update', saveCreds);
+  sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', (update) => {
-        const { connection, lastDisconnect, qr } = update;
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect, qr } = update;
 
-        if (qr) {
-            // Converte o QR code em uma imagem base64 para exibir no /qrcode
-            QRCode.toDataURL(qr, (err, url) => {
-                if (!err) qrCodeImage = url;
-            });
-        }
+    if (qr) {
+      qrcode.toDataURL(qr, (err, url) => {
+        if (!err) qrCodeData = url;
+      });
+    }
 
-        if (connection === 'close') {
-            const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
-            console.log('Conexao fechada. Reconectando...', shouldReconnect);
-            if (shouldReconnect) {
-                connectToWhatsApp();
-            }
-        } else if (connection === 'open') {
-            console.log('✅ WhatsApp conectado com sucesso!');
-            qrCodeImage = ''; // Limpa o QR Code apos conectar
-        }
-    });
+    if (connection === 'close') {
+      const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
+      console.log('Conexão fechada. Reconectando...', shouldReconnect);
+      if (shouldReconnect) {
+        connectToWhatsApp();
+      }
+    } else if (connection === 'open') {
+      console.log('WhatsApp conectado com sucesso!');
+      qrCodeData = '';
+    }
+  });
 }
 
-// =========================================================================
-// LOGICA E FORMATACAO DAS LISTAS
-// =========================================================================
+connectToWhatsApp();
 
-// Gerador da Lista Semanal Padrao
-function gerarTextoListaSemanal() {
-    let texto = `*LISTA DA PELADA / VOLEI*\n\n`;
-    
-    // Primeiras 18 vagas para os mensalistas
-    MENSALISTAS_PADRAO.slice(0, 18).forEach((nome, index) => {
-        texto += `${index + 1}. ${nome}\n`;
-    });
-
-    // Completa ate a vaga 18 se a lista tiver menos de 18 nomes
-    for (let i = MENSALISTAS_PADRAO.length; i < 18; i++) {
-        texto += `${i + 1}. \n`;
-    }
-
-    texto += `\n*LISTA DE ESPERA*\n`;
-    texto += `19. \n20. \n`;
-
-    return texto;
-}
-
-// Gerador da Lista de Renovacao Mensal
-function gerarTextoListaRenovacao() {
-    const meses = ['JANEIRO', 'FEVEREIRO', 'MARCO', 'ABRIL', 'MAIO', 'JUNHO', 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'];
-    const mesAtual = meses[new Date().getMonth()];
-
-    let texto = `*RENOVACAO MENSALISTAS - ${mesAtual}*\n\n`;
-    texto += `Atencao mensalistas, confirmem a renovacao para o proximo mes!\n\n`;
-    
-    MENSALISTAS_PADRAO.slice(0, 18).forEach((nome, index) => {
-        texto += `${index + 1}. ${nome}\n`;
-    });
-
-    for (let i = MENSALISTAS_PADRAO.length; i < 18; i++) {
-        texto += `${i + 1}. \n`;
-    }
-
-    texto += `\n*LISTA DE ESPERA*\n`;
-    texto += `19. \n20. \n`;
-
-    return texto;
-}
-
-// Funcao auxiliar de envio de mensagem
-async function enviarMensagem(texto) {
-    if (!sock) {
-        console.log('⚠️ WhatsApp nao esta conectado ainda.');
-        return false;
-    }
-    try {
-        await sock.sendMessage(GRUPO_JID, { text: texto });
-        console.log('✅ Mensagem enviada com sucesso!');
-        return true;
-    } catch (error) {
-        console.error('❌ Erro ao enviar mensagem:', error);
-        return false;
-    }
-}
-
-// =========================================================================
-// AGENDAMENTOS AUTOMATICOS (CRON)
-// =========================================================================
-
-// Toda Segunda-feira as 12:00 -> Envia Lista Semanal
-cron.schedule('0 12 * * 1', async () => {
-    console.log('⏰ Disparando lista semanal agendada (Segunda-feira 12h)...');
-    const texto = gerarTextoListaSemanal();
-    await enviarMensagem(texto);
-});
-
-// Todo Sabado as 10:00 -> Verifica se e o sabado antes da primeira quarta e dispara Renovacao
-cron.schedule('0 10 * * 6', async () => {
-    const hoje = new Date();
-    const diaDoMes = hoje.getDate();
-    
-    // Se estiver entre o dia 1 e 7, e o sabado que antecede a primeira quarta-feira do mes
-    if (diaDoMes >= 1 && diaDoMes <= 7) {
-        console.log('⏰ Disparando lista de renovacao mensal agendada...');
-        const texto = gerarTextoListaRenovacao();
-        await enviarMensagem(texto);
-    }
-});
-
-// =========================================================================
-// ROTAS HTTP (API)
-// =========================================================================
-
+// ROTA PRINCIPAL
 app.get('/', (req, res) => {
-    res.send('Bot de Volei online!');
+  res.send('Bot de Volei online!');
 });
 
-// Rota visual para escaneamento do QR Code no navegador
+// ROTA QR CODE
 app.get('/qrcode', (req, res) => {
-    if (!qrCodeImage) {
-        return res.send('<div style="font-family:sans-serif;text-align:center;padding:50px;"><h2>QR Code indisponivel ou WhatsApp ja conectado!</h2><p>Se o bot ja esta conectado, nao e necessario escanear novamente.</p></div>');
-    }
-    res.send(`
-        <html>
-            <body style="display:flex;justify-content:center;align-items:center;height:100vh;background-color:#f0f0f0;flex-direction:column;font-family:sans-serif;">
-                <h2>Escaneie o QR Code no seu WhatsApp:</h2>
-                <img src="${qrCodeImage}" alt="QR Code WhatsApp" style="border: 10px solid white; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);"/>
-                <p>Atualize a pagina se o QR Code expirar.</p>
-            </body>
-        </html>
-    `);
+  if (qrCodeData) {
+    res.send(`<h2>Escaneie o QR Code abaixo:</h2><img src="${qrCodeData}"/>`);
+  } else {
+    res.send('<h2>WhatsApp já está conectado ou gerando QR Code... Recarregue a página em alguns segundos.</h2>');
+  }
 });
 
-// Rota manual para disparar a lista semanal via requisicao
-app.post('/send-lista', async (req, res) => {
-    const texto = gerarTextoListaSemanal();
-    const enviado = await enviarMensagem(texto);
-    if (enviado) {
-        return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
-    }
-    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
+// FUNÇÃO PARA ENVIAR LISTA SEMANAL
+async function dispararListaSemanal() {
+  const dataQuarta = getProximaQuarta();
+  
+  let mensagem = `Voleizinho quarta (${dataQuarta})\n`;
+  mensagem += `*Quadra 7 (20h às 23h)*\n\n`;
+  mensagem += `Mensal: R$67\n`;
+  mensagem += `Avulso 2h: R$20\n`;
+  mensagem += `Avulso 3h: R$25\n\n`;
+  mensagem += `PIX: 107.917.826-03\n\n`;
+  mensagem += `*• - Pagar ate a segunda pelada do mês*\n`;
+
+  mensalistas.forEach((nome, i) => {
+    mensagem += `${i + 1}. *${nome}*\n`;
+  });
+
+  mensagem += `----------------------\n`;
+  mensagem += `Lista de espera\n`;
+  mensagem += `1. \n2. \n3. \n4.`;
+
+  await sock.sendMessage(JID_GRUPO, { text: mensagem });
+}
+
+// FUNÇÃO PARA ENVIAR LISTA DE RENOVAÇÃO
+async function dispararListaRenovacao() {
+  const meses = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+  const mesAtual = meses[new Date().getMonth()];
+
+  let mensagem = "```Quem vai continuar/virar mensalista de " + mesAtual + "?```\n\n";
+
+  mensalistas.forEach((nome, i) => {
+    mensagem += `${i + 1}. *${nome}*\n`;
+  });
+
+  mensagem += `------------------------\n`;
+  mensagem += `_____________\n`;
+  mensagem += `Lista de espera pra mensalista \n`;
+  mensagem += `1. \n2. \n3. \n\n`;
+  mensagem += `Quem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
+
+  await sock.sendMessage(JID_GRUPO, { text: mensagem });
+}
+
+// ROTAS PARA DISPARO MANUAL (POST E GET PARA FACILITAR)
+app.all('/send-lista', async (req, res) => {
+  try {
+    await dispararListaSemanal();
+    res.json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
+  } catch (error) {
+    res.status(500).json({ status: 'Erro', erro: error.message });
+  }
 });
 
-// Rota manual para disparar a lista de renovacao via requisicao
-app.post('/send-renovacao', async (req, res) => {
-    const texto = gerarTextoListaRenovacao();
-    const enviado = await enviarMensagem(texto);
-    if (enviado) {
-        return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista de renovacao enviada!' });
-    }
-    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
+app.all('/send-renovacao', async (req, res) => {
+  try {
+    await dispararListaRenovacao();
+    res.json({ status: 'Sucesso', mensagem: 'Lista de renovação enviada!' });
+  } catch (error) {
+    res.status(500).json({ status: 'Erro', erro: error.message });
+  }
 });
 
-// =========================================================================
-// INICIALIZACAO
-// =========================================================================
+// AGENDAMENTOS AUTOMÁTICOS (CRON)
+// Segunda-feira às 12:00
+cron.schedule('0 12 * * 1', () => {
+  console.log('Executando envio automático da lista semanal...');
+  dispararListaSemanal();
+});
 
-app.listen(PORT, () => {
-    console.log(`Servidor rodando na porta ${PORT}`);
-    connectToWhatsApp();
+// Primeiro sábado do mês às 10:00
+cron.schedule('0 10 1-7 * 6', () => {
+  console.log('Executando envio automático da lista de renovação...');
+  dispararListaRenovacao();
+});
+
+app.listen(port, () => {
+  console.log(`Servidor rodando na porta ${port}`);
 });

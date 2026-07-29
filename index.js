@@ -9,7 +9,6 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 
-// Variavel global para armazenar a imagem do QR Code
 let qrCodeImage = '';
 
 // =========================================================================
@@ -20,7 +19,6 @@ const pool = new Pool({
     ssl: { rejectUnauthorized: false }
 });
 
-// Funcao para criar a tabela de sessao se nao existir
 async function initDB() {
     await pool.query(`
         CREATE TABLE IF NOT EXISTS whatsapp_auth (
@@ -30,7 +28,6 @@ async function initDB() {
     `);
 }
 
-// Adaptador customizado de Auth para o Postgres no Baileys
 async function usePostgresAuthState() {
     await initDB();
 
@@ -100,30 +97,23 @@ async function usePostgresAuthState() {
 }
 
 // =========================================================================
-// LISTA DE MENSALISTAS DE VOLEI (18 Jogadores)
+// MENSALISTAS E GRUPO
 // =========================================================================
-const MENSALISTAS_PADRAO = [
-    'Samaronee',
-    'Caíque',
-    'Pedro Schetinni',
-    'Katia',
-    'Deivid',
-    'Henrique',
-    'Aline',
-    'Giovanni',
-    'Max',
-    'Cici',
-    'Samuel',
-    'Renan',
-    'Thais',
-    'Isabela',
-    'Luan',
-    'Ramon',
-    'Rachel',
-    'Naru'
+
+const MENSALISTAS_SEMANAL = [
+    'Samarone', 'Caíque', 'Pedro Schetinni', 'Katia', 'Deivid',
+    'Henrique', 'Aline', 'Giovanni', 'Max', 'Cici',
+    'Samuel', 'Renan', 'Thais', 'Isabela', 'Luan',
+    'Ramon', 'Rachel', 'Naru'
 ];
 
-// ID do Grupo do WhatsApp
+const MENSALISTAS_RENOVACAO = [
+    'Samarone', 'Caique', 'Pedro Schetinni', 'Giovanni', 'Tiago Lanni',
+    'Henrique', 'Aline', 'Luis Souza', 'Katia', 'Deivid',
+    'Samuel', 'Renan', 'Thais', 'Isabela', 'Luan',
+    'Cici', 'Ramon', 'Italo'
+];
+
 const GRUPO_JID = '120363430234145988@g.us'; 
 
 let sock;
@@ -164,40 +154,63 @@ async function connectToWhatsApp() {
 // LOGICA E FORMATACAO DAS LISTAS
 // =========================================================================
 
+function obterProximaQuarta() {
+    const hoje = new Date();
+    const diaDaSemana = hoje.getDay(); // 0: Dom, 1: Seg, 2: Ter, 3: Qua, ...
+    let diasAteQuarta = 3 - diaDaSemana;
+    if (diasAteQuarta <= 0) {
+        diasAteQuarta += 7;
+    }
+    const proximaQuarta = new Date(hoje);
+    proximaQuarta.setDate(hoje.getDate() + diasAteQuarta);
+
+    const dia = String(proximaQuarta.getDate()).padStart(2, '0');
+    const mes = String(proximaQuarta.getMonth() + 1).padStart(2, '0');
+    return `${dia}/${mes}`;
+}
+
+function obterNomeProximoMes() {
+    const meses = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+    const proximoMesIndex = (new Date().getMonth() + 1) % 12;
+    return meses[proximoMesIndex];
+}
+
 function gerarTextoListaSemanal() {
-    let texto = `*LISTA DA PELADA / VOLEI*\n\n`;
-    
-    MENSALISTAS_PADRAO.slice(0, 18).forEach((nome, index) => {
-        texto += `${index + 1}. ${nome}\n`;
+    const dataQuarta = obterProximaQuarta();
+
+    let texto = `Voleizinho quarta (${dataQuarta})\n`;
+    texto += `*Quadra 7 (20h às 23h)*\n\n`;
+    texto += `Mensal: R$67\n`;
+    texto += `Avulso 2h: R$20\n`;
+    texto += `Avulso 3h: R$25\n\n`;
+    texto += `PIX: 107.917.826-03\n\n`;
+    texto += `*• - Pagar ate a segunda pelada do mês*\n`;
+
+    MENSALISTAS_SEMANAL.forEach((nome, index) => {
+        texto += `${index + 1}. *${nome}*\n`;
     });
 
-    for (let i = MENSALISTAS_PADRAO.length; i < 18; i++) {
-        texto += `${i + 1}. \n`;
-    }
-
-    texto += `\n*LISTA DE ESPERA*\n`;
-    texto += `19. \n20. \n`;
+    texto += `----------------------\n`;
+    texto += `Lista de espera\n`;
+    texto += `1. \n2. \n3. \n4. \n`;
 
     return texto;
 }
 
 function gerarTextoListaRenovacao() {
-    const meses = ['JANEIRO', 'FEVEREIRO', 'MARCO', 'ABRIL', 'MAIO', 'JUNHO', 'JULHO', 'AGOSTO', 'SETEMBRO', 'OUTUBRO', 'NOVEMBRO', 'DEZEMBRO'];
-    const mesAtual = meses[new Date().getMonth()];
+    const nomeMes = obterNomeProximoMes();
 
-    let texto = `*RENOVACAO MENSALISTAS - ${mesAtual}*\n\n`;
-    texto += `Atencao mensalistas, confirmem a renovacao para o proximo mes!\n\n`;
-    
-    MENSALISTAS_PADRAO.slice(0, 18).forEach((nome, index) => {
-        texto += `${index + 1}. ${nome}\n`;
+    let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
+
+    MENSALISTAS_RENOVACAO.forEach((nome, index) => {
+        texto += `${index + 1}. *${nome}*\n`;
     });
 
-    for (let i = MENSALISTAS_PADRAO.length; i < 18; i++) {
-        texto += `${i + 1}. \n`;
-    }
-
-    texto += `\n*LISTA DE ESPERA*\n`;
-    texto += `19. \n20. \n`;
+    texto += `------------------------\n`;
+    texto += `_____________\n`;
+    texto += `Lista de espera pra mensalista \n`;
+    texto += `1. Max \n2. \n3. \n \n`;
+    texto += `Quem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
 
     return texto;
 }
@@ -221,12 +234,14 @@ async function enviarMensagem(texto) {
 // AGENDAMENTOS AUTOMATICOS (CRON)
 // =========================================================================
 
+// Toda Segunda-feira às 12:00
 cron.schedule('0 12 * * 1', async () => {
     console.log('⏰ Disparando lista semanal agendada (Segunda-feira 12h)...');
     const texto = gerarTextoListaSemanal();
     await enviarMensagem(texto);
 });
 
+// Todo Sábado entre os dias 1 e 7 às 10:00
 cron.schedule('0 10 * * 6', async () => {
     const hoje = new Date();
     const diaDoMes = hoje.getDate();

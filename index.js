@@ -1,5 +1,5 @@
 const express = require('express');
-const { default: makeWASocket, DisconnectReason, BufferJSON } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto } = require('@whiskeysockets/baileys');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
@@ -59,7 +59,7 @@ async function usePostgresAuthState() {
         await pool.query(`DELETE FROM whatsapp_auth WHERE id = $1;`, [id]);
     };
 
-    const creds = (await readData('creds')) || require('@whiskeysockets/baileys').initAuthCreds();
+    const creds = (await readData('creds')) || initAuthCreds();
 
     return {
         state: {
@@ -71,7 +71,7 @@ async function usePostgresAuthState() {
                         ids.map(async (id) => {
                             let value = await readData(`${type}-${id}`);
                             if (type === 'app-state-sync-key' && value) {
-                                value = require('@whiskeysockets/baileys').proto.Message.AppStateSyncKeyData.fromObject(value);
+                                value = proto.Message.AppStateSyncKeyData.fromObject(value);
                             }
                             data[id] = value;
                         })
@@ -103,7 +103,7 @@ async function usePostgresAuthState() {
 // LISTA DE MENSALISTAS DE VOLEI (18 Jogadores)
 // =========================================================================
 const MENSALISTAS_PADRAO = [
-    'Samarone',
+    'Samaronee',
     'Caíque',
     'Pedro Schetinni',
     'Katia',

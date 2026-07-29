@@ -216,7 +216,7 @@ function gerarTextoListaRenovacao() {
     texto += `------------------------\n`;
     texto += `_____________\n`;
     texto += `Lista de espera pra mensalista \n`;
-    texto += `1. Max \n2. \n3. \n \n`;
+    texto += `1. \n2. \n3. \n \n`;
     texto += `Quem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
 
     return texto;

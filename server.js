@@ -2,6 +2,8 @@ const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = requi
 const express = require('express');
 const qrcode = require('qrcode');
 const cron = require('node-cron');
+const fs = require('fs');
+const path = require('path');
 
 const app = express();
 const port = process.env.PORT || 3000;
@@ -55,7 +57,9 @@ async function connectToWhatsApp() {
 
   sock = makeWASocket({
     auth: state,
-    printQRInTerminal: true
+    printQRInTerminal: true,
+    connectTimeoutMs: 60000,
+    defaultQueryTimeoutMs: 60000
   });
 
   sock.ev.on('creds.update', saveCreds);
@@ -71,10 +75,15 @@ async function connectToWhatsApp() {
 
     if (connection === 'close') {
       isConnected = false;
-      const shouldReconnect = (lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut);
-      console.log('Conexão fechada. Reconectando...', shouldReconnect);
+      const statusCode = lastDisconnect?.error?.output?.statusCode;
+      const shouldReconnect = statusCode !== DisconnectReason.loggedOut;
+      
+      console.log(`Conexão fechada. Motivo: ${statusCode}. Reconectando: ${shouldReconnect}`);
+      
       if (shouldReconnect) {
-        connectToWhatsApp();
+        setTimeout(connectToWhatsApp, 5000);
+      } else {
+        console.log('Sessão encerrada/deslogada. Acesse /reset para limpar e gerar novo QR Code.');
       }
     } else if (connection === 'open') {
       console.log('WhatsApp conectado com sucesso!');
@@ -96,9 +105,25 @@ app.get('/qrcode', (req, res) => {
   if (isConnected) {
     res.send('<h2>WhatsApp já está conectado com sucesso!</h2>');
   } else if (qrCodeData) {
-    res.send(`<h2>Escaneie o QR Code abaixo:</h2><img src="${qrCodeData}"/>`);
+    res.send(`<h2>Escaneie o QR Code abaixo com o seu celular:</h2><br><img src="${qrCodeData}"/>`);
   } else {
-    res.send('<h2>Aguardando geração do QR Code... Recarregue a página em alguns segundos.</h2>');
+    res.send('<h2>Aguardando geração do QR Code... Recarregue a página em 5 segundos.</h2>');
+  }
+});
+
+// ROTA PARA APAGAR SESSÃO ANTIGA E FORÇAR NOVO QR CODE
+app.get('/reset', (req, res) => {
+  try {
+    const authPath = path.join(__dirname, 'auth_info');
+    if (fs.existsSync(authPath)) {
+      fs.rmSync(authPath, { recursive: true, force: true });
+    }
+    isConnected = false;
+    qrCodeData = '';
+    connectToWhatsApp();
+    res.send('<h2>Sessão limpa com sucesso! Acesse <a href="/qrcode">/qrcode</a> para escanear o novo código.</h2>');
+  } catch (error) {
+    res.status(500).send('Erro ao resetar sessão: ' + error.message);
   }
 });
 

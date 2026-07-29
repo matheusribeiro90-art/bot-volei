@@ -10,6 +10,7 @@
     "@whiskeysockets/baileys": "^6.7.18",
     "express": "^4.19.2",
     "node-cron": "^3.0.3",
+    "pg": "^8.22.0",
     "qrcode": "^1.5.3"
   }
 }

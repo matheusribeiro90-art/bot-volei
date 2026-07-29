@@ -16,7 +16,7 @@ let isConnected = false;
 // LISTA ÚNICA E OFICIAL DE MENSALISTAS (18 NOMES)
 // ==========================================
 const mensalistas = [
-  "Samarone",
+  "teste",
   "Caique",
   "Pedro Schetinni",
   "Katia",

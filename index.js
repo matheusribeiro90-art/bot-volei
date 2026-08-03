@@ -176,10 +176,10 @@ function obterProximaQuarta() {
     return `${dia}/${mes}`;
 }
 
-function obterNomeProximoMes() {
+function obterNomeMesAtual() {
     const meses = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-    const proximoMesIndex = (new Date().getMonth() + 1) % 12;
-    return meses[proximoMesIndex];
+    const mesAtualIndex = new Date().getMonth();
+    return meses[mesAtualIndex];
 }
 
 function gerarTextoListaSemanal() {
@@ -205,7 +205,7 @@ function gerarTextoListaSemanal() {
 }
 
 function gerarTextoListaRenovacao() {
-    const nomeMes = obterNomeProximoMes();
+    const nomeMes = obterNomeMesAtual();
 
     let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
 
@@ -216,7 +216,7 @@ function gerarTextoListaRenovacao() {
     texto += `------------------------\n`;
     texto += `_____________\n`;
     texto += `Lista de espera pra mensalista \n`;
-    texto += `1. \n2. \n3. \n \n`;
+    texto += `1. Max \n2. \n3. \n \n`;
     texto += `Quem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
 
     return texto;

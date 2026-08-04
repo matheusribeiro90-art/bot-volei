@@ -4,12 +4,76 @@ const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
 
+// === NOVA DEPENDÊNCIA DO FIREBASE ===
+// Rode no terminal do seu servidor: npm install firebase-admin
+const admin = require('firebase-admin');
+
 const app = express();
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 
 let qrCodeImage = '';
+
+// =========================================================================
+// CONFIGURAÇÃO DO FIREBASE (LIGAÇÃO AO GESTOR PELADA)
+// =========================================================================
+// O bot vai ler a chave compactada em Base64 e transformar de volta em JSON
+let serviceAccount = {};
+
+if (process.env.FIREBASE_CREDENTIALS_BASE64) {
+    try {
+        const buff = Buffer.from(process.env.FIREBASE_CREDENTIALS_BASE64, 'base64');
+        const decodedString = buff.toString('utf-8');
+        serviceAccount = JSON.parse(decodedString);
+    } catch (e) {
+        console.error('❌ Erro ao decodificar a chave Base64 do Firebase:', e);
+    }
+} else {
+    console.log('⚠️ AVISO: Variável FIREBASE_CREDENTIALS_BASE64 não encontrada.');
+}
+
+if (Object.keys(serviceAccount).length > 0) {
+    admin.initializeApp({
+        credential: admin.credential.cert(serviceAccount)
+    });
+    console.log('✅ Firebase Admin conectado com sucesso!');
+} else {
+    console.log('⚠️ AVISO: Chave do Firebase falhou. O Bot não conseguirá ler os jogadores.');
+}
+
+const db = admin.firestore();
+
+// IDs do nosso Aplicativo
+const APP_ID = 'meu-pelada-manager';
+
+// 👉 AQUI ESTÁ A MUDANÇA: Coloquei o ID exato do seu grupo de Vôlei!
+const PELADA_ID = 1777548631874; 
+
+// Função que substitui o antigo Array manual
+async function getMensalistasDoFirebase() {
+    try {
+        if (!PELADA_ID) throw new Error("PELADA_ID não configurado.");
+        
+        // Puxa da coleção de jogadores do nosso App
+        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`)
+            .where('peladaId', '==', PELADA_ID)
+            .where('type', '==', 'mensalista')
+            .get();
+
+        const mensalistas = [];
+        snapshot.forEach(doc => {
+            mensalistas.push(doc.data().name);
+        });
+
+        // Retorna a lista em ordem alfabética para ficar bonito no zap
+        return mensalistas.sort();
+    } catch (error) {
+        console.error('❌ Erro ao buscar dados no Firebase:', error);
+        return []; // Retorna vazio se der erro, pra não travar o bot
+    }
+}
+
 
 // =========================================================================
 // BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
@@ -96,30 +160,6 @@ async function usePostgresAuthState() {
     };
 }
 
-// =========================================================================
-// LISTA ÚNICA E PRINCIPAL DE MENSALISTAS
-// =========================================================================
-
-const MENSALISTAS = [
-    'Samarone', 
-    'Caíque', 
-    'Pedro Schetinni', 
-    'Katia', 
-    'Deivid',
-    'Henrique', 
-    'Aline', 
-    'Giovanni', 
-    'Max', 
-    'Cici',
-    'Samuel', 
-    'Renan', 
-    'Thais', 
-    'Isabela', 
-    'Luan',
-    'Ramon', 
-    'Rachel', 
-    'Naru'
-];
 
 const GRUPO_JID = '120363430234145988@g.us'; 
 
@@ -182,7 +222,8 @@ function obterNomeMesAtual() {
     return meses[mesAtualIndex];
 }
 
-function gerarTextoListaSemanal() {
+// AGORA RECEBE A LISTA DINÂMICA COMO PARÂMETRO
+function gerarTextoListaSemanal(listaMensalistas) {
     const dataQuarta = obterProximaQuarta();
 
     let texto = `Voleizinho quarta (${dataQuarta})\n`;
@@ -193,7 +234,7 @@ function gerarTextoListaSemanal() {
     texto += `PIX: 107.917.826-03\n\n`;
     texto += `*• - Pagar ate a segunda pelada do mês*\n`;
 
-    MENSALISTAS.forEach((nome, index) => {
+    listaMensalistas.forEach((nome, index) => {
         texto += `${index + 1}. *${nome}*\n`;
     });
 
@@ -204,12 +245,13 @@ function gerarTextoListaSemanal() {
     return texto;
 }
 
-function gerarTextoListaRenovacao() {
+// AGORA RECEBE A LISTA DINÂMICA COMO PARÂMETRO
+function gerarTextoListaRenovacao(listaMensalistas) {
     const nomeMes = obterNomeMesAtual();
 
     let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
 
-    MENSALISTAS.forEach((nome, index) => {
+    listaMensalistas.forEach((nome, index) => {
         texto += `${index + 1}. *${nome}*\n`;
     });
 
@@ -244,7 +286,8 @@ async function enviarMensagem(texto) {
 // Toda Segunda-feira às 12:00
 cron.schedule('0 12 * * 1', async () => {
     console.log('⏰ Disparando lista semanal agendada (Segunda-feira 12h)...');
-    const texto = gerarTextoListaSemanal();
+    const mensalistas = await getMensalistasDoFirebase(); // Busca no App!
+    const texto = gerarTextoListaSemanal(mensalistas);
     await enviarMensagem(texto);
 });
 
@@ -255,7 +298,8 @@ cron.schedule('0 10 * * 6', async () => {
     
     if (diaDoMes >= 1 && diaDoMes <= 7) {
         console.log('⏰ Disparando lista de renovacao mensal agendada...');
-        const texto = gerarTextoListaRenovacao();
+        const mensalistas = await getMensalistasDoFirebase(); // Busca no App!
+        const texto = gerarTextoListaRenovacao(mensalistas);
         await enviarMensagem(texto);
     }
 });
@@ -265,7 +309,7 @@ cron.schedule('0 10 * * 6', async () => {
 // =========================================================================
 
 app.get('/', (req, res) => {
-    res.send('Bot de Volei online!');
+    res.send('Bot de Volei online e conectado ao Gestor Pelada!');
 });
 
 app.get('/qrcode', (req, res) => {
@@ -284,21 +328,31 @@ app.get('/qrcode', (req, res) => {
 });
 
 app.post('/send-lista', async (req, res) => {
-    const texto = gerarTextoListaSemanal();
-    const enviado = await enviarMensagem(texto);
-    if (enviado) {
-        return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
+    try {
+        const mensalistas = await getMensalistasDoFirebase();
+        const texto = gerarTextoListaSemanal(mensalistas);
+        const enviado = await enviarMensagem(texto);
+        if (enviado) {
+            return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
+        }
+        return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
+    } catch(e) {
+        return res.status(500).json({ status: 'Erro', mensagem: e.message });
     }
-    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
 });
 
 app.post('/send-renovacao', async (req, res) => {
-    const texto = gerarTextoListaRenovacao();
-    const enviado = await enviarMensagem(texto);
-    if (enviado) {
-        return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista de renovacao enviada!' });
+    try {
+        const mensalistas = await getMensalistasDoFirebase();
+        const texto = gerarTextoListaRenovacao(mensalistas);
+        const enviado = await enviarMensagem(texto);
+        if (enviado) {
+            return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista de renovacao enviada!' });
+        }
+        return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
+    } catch(e) {
+        return res.status(500).json({ status: 'Erro', mensagem: e.message });
     }
-    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
 });
 
 // =========================================================================

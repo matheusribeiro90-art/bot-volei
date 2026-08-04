@@ -3,7 +3,8 @@ const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, prot
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
-const admin = require('firebase-admin');
+const { initializeApp, cert } = require('firebase-admin/app');
+const { getFirestore } = require('firebase-admin/firestore');
 
 const app = express();
 app.use(express.json());
@@ -29,11 +30,13 @@ if (process.env.FIREBASE_CREDENTIALS_BASE64) {
     console.log('⚠️ AVISO: Variável FIREBASE_CREDENTIALS_BASE64 não encontrada.');
 }
 
+let db;
 if (Object.keys(serviceAccount).length > 0) {
     try {
-        admin.initializeApp({
-            credential: admin.credential.cert(serviceAccount)
+        const appFirebase = initializeApp({
+            credential: cert(serviceAccount)
         });
+        db = getFirestore(appFirebase);
         console.log('✅ Firebase Admin conectado com sucesso!');
     } catch (firebaseError) {
         console.error('❌ Erro ao inicializar o Firebase:', firebaseError.message);
@@ -42,7 +45,6 @@ if (Object.keys(serviceAccount).length > 0) {
     console.log('⚠️ AVISO: Chave do Firebase falhou. O Bot não conseguirá ler os jogadores.');
 }
 
-const db = admin.firestore();
 const APP_ID = 'meu-pelada-manager';
 const PELADA_ID = 1777548631874; 
 
@@ -178,6 +180,7 @@ async function connectToWhatsApp() {
 async function getMensalistasDoFirebase() {
     try {
         if (!PELADA_ID) throw new Error("PELADA_ID não configurado.");
+        if (!db) throw new Error("Banco de dados do Firebase não inicializado.");
         
         // Puxa da coleção de jogadores do nosso App
         const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`)
@@ -304,7 +307,40 @@ cron.schedule('0 10 * * 6', async () => {
 // =========================================================================
 
 app.get('/', (req, res) => {
-    res.send('Bot de Volei online e conectado ao Gestor Pelada!');
+    res.send(`
+        <html>
+            <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+            <body style="font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; background-color: #f8fafc; margin: 0;">
+                <h2 style="color: #4338ca; margin-bottom: 30px; text-align: center;">🤖 Painel do Bot de Vôlei</h2>
+                
+                <button onclick="enviar('/send-lista')" style="padding: 15px 30px; margin: 10px; width: 250px; background-color: #10b981; color: white; border: none; border-radius: 12px; font-weight: bold; cursor: pointer; font-size: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
+                    📲 Disparar Lista Semanal
+                </button>
+                
+                <button onclick="enviar('/send-renovacao')" style="padding: 15px 30px; margin: 10px; width: 250px; background-color: #f59e0b; color: white; border: none; border-radius: 12px; font-weight: bold; cursor: pointer; font-size: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
+                    🔄 Disparar Renovação
+                </button>
+                
+                <p id="status" style="margin-top: 20px; color: #64748b; font-size: 14px; font-weight: bold;"></p>
+
+                <script>
+                    function enviar(rota) {
+                        document.getElementById('status').innerText = "Enviando comando... Aguarde!";
+                        fetch(rota, { method: 'POST' })
+                            .then(response => response.json())
+                            .then(data => {
+                                document.getElementById('status').innerText = data.mensagem + " ✅ Verifique o WhatsApp!";
+                                document.getElementById('status').style.color = "#10b981";
+                            })
+                            .catch(err => {
+                                document.getElementById('status').innerText = "Erro ao enviar. Veja os logs.";
+                                document.getElementById('status').style.color = "#ef4444";
+                            });
+                    }
+                </script>
+            </body>
+        </html>
+    `);
 });
 
 app.get('/qrcode', (req, res) => {

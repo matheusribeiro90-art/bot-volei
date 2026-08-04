@@ -3,9 +3,6 @@ const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, prot
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
-
-// === NOVA DEPENDÊNCIA DO FIREBASE ===
-// Rode no terminal do seu servidor: npm install firebase-admin
 const admin = require('firebase-admin');
 
 const app = express();
@@ -16,9 +13,8 @@ const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
 
 // =========================================================================
-// CONFIGURAÇÃO DO FIREBASE (LIGAÇÃO AO GESTOR PELADA)
+// CONFIGURAÇÃO DO FIREBASE (COM BASE64)
 // =========================================================================
-// O bot vai ler a chave compactada em Base64 e transformar de volta em JSON
 let serviceAccount = {};
 
 if (process.env.FIREBASE_CREDENTIALS_BASE64) {
@@ -34,46 +30,21 @@ if (process.env.FIREBASE_CREDENTIALS_BASE64) {
 }
 
 if (Object.keys(serviceAccount).length > 0) {
-    admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount)
-    });
-    console.log('✅ Firebase Admin conectado com sucesso!');
+    try {
+        admin.initializeApp({
+            credential: admin.credential.cert(serviceAccount)
+        });
+        console.log('✅ Firebase Admin conectado com sucesso!');
+    } catch (firebaseError) {
+        console.error('❌ Erro ao inicializar o Firebase:', firebaseError.message);
+    }
 } else {
     console.log('⚠️ AVISO: Chave do Firebase falhou. O Bot não conseguirá ler os jogadores.');
 }
 
 const db = admin.firestore();
-
-// IDs do nosso Aplicativo
 const APP_ID = 'meu-pelada-manager';
-
-// 👉 AQUI ESTÁ A MUDANÇA: Coloquei o ID exato do seu grupo de Vôlei!
 const PELADA_ID = 1777548631874; 
-
-// Função que substitui o antigo Array manual
-async function getMensalistasDoFirebase() {
-    try {
-        if (!PELADA_ID) throw new Error("PELADA_ID não configurado.");
-        
-        // Puxa da coleção de jogadores do nosso App
-        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`)
-            .where('peladaId', '==', PELADA_ID)
-            .where('type', '==', 'mensalista')
-            .get();
-
-        const mensalistas = [];
-        snapshot.forEach(doc => {
-            mensalistas.push(doc.data().name);
-        });
-
-        // Retorna a lista em ordem alfabética para ficar bonito no zap
-        return mensalistas.sort();
-    } catch (error) {
-        console.error('❌ Erro ao buscar dados no Firebase:', error);
-        return []; // Retorna vazio se der erro, pra não travar o bot
-    }
-}
-
 
 // =========================================================================
 // BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
@@ -160,9 +131,10 @@ async function usePostgresAuthState() {
     };
 }
 
-
+// =========================================================================
+// CONEXÃO COM O WHATSAPP
+// =========================================================================
 const GRUPO_JID = '120363430234145988@g.us'; 
-
 let sock;
 
 async function connectToWhatsApp() {
@@ -170,7 +142,9 @@ async function connectToWhatsApp() {
 
     sock = makeWASocket({
         auth: state,
-        printQRInTerminal: false
+        printQRInTerminal: false,
+        syncFullHistory: false, // Ignora histórico antigo para evitar Timeout no Render
+        markOnlineOnConnect: false // Fica invisível ao conectar para economizar processamento
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -198,8 +172,31 @@ async function connectToWhatsApp() {
 }
 
 // =========================================================================
-// LOGICA E FORMATACAO DAS LISTAS
+// BUSCA NO FIREBASE E FORMATACAO DAS LISTAS
 // =========================================================================
+
+async function getMensalistasDoFirebase() {
+    try {
+        if (!PELADA_ID) throw new Error("PELADA_ID não configurado.");
+        
+        // Puxa da coleção de jogadores do nosso App
+        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`)
+            .where('peladaId', '==', PELADA_ID)
+            .where('type', '==', 'mensalista')
+            .get();
+
+        const mensalistas = [];
+        snapshot.forEach(doc => {
+            mensalistas.push(doc.data().name);
+        });
+
+        // Retorna a lista em ordem alfabética para ficar bonito no zap
+        return mensalistas.sort();
+    } catch (error) {
+        console.error('❌ Erro ao buscar dados no Firebase:', error);
+        return []; // Retorna vazio se der erro, pra não travar o bot
+    }
+}
 
 function obterProximaQuarta() {
     const hoje = new Date();
@@ -222,7 +219,6 @@ function obterNomeMesAtual() {
     return meses[mesAtualIndex];
 }
 
-// AGORA RECEBE A LISTA DINÂMICA COMO PARÂMETRO
 function gerarTextoListaSemanal(listaMensalistas) {
     const dataQuarta = obterProximaQuarta();
 
@@ -245,7 +241,6 @@ function gerarTextoListaSemanal(listaMensalistas) {
     return texto;
 }
 
-// AGORA RECEBE A LISTA DINÂMICA COMO PARÂMETRO
 function gerarTextoListaRenovacao(listaMensalistas) {
     const nomeMes = obterNomeMesAtual();
 
@@ -286,7 +281,7 @@ async function enviarMensagem(texto) {
 // Toda Segunda-feira às 12:00
 cron.schedule('0 12 * * 1', async () => {
     console.log('⏰ Disparando lista semanal agendada (Segunda-feira 12h)...');
-    const mensalistas = await getMensalistasDoFirebase(); // Busca no App!
+    const mensalistas = await getMensalistasDoFirebase();
     const texto = gerarTextoListaSemanal(mensalistas);
     await enviarMensagem(texto);
 });
@@ -298,7 +293,7 @@ cron.schedule('0 10 * * 6', async () => {
     
     if (diaDoMes >= 1 && diaDoMes <= 7) {
         console.log('⏰ Disparando lista de renovacao mensal agendada...');
-        const mensalistas = await getMensalistasDoFirebase(); // Busca no App!
+        const mensalistas = await getMensalistasDoFirebase();
         const texto = gerarTextoListaRenovacao(mensalistas);
         await enviarMensagem(texto);
     }

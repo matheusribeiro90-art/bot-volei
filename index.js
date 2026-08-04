@@ -3,6 +3,8 @@ const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, prot
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
+
+// IMPORTAÇÃO MODULAR (Corrige o erro de "cert" e "firestore")
 const { initializeApp, cert } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 
@@ -10,43 +12,36 @@ const app = express();
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
-
 let qrCodeImage = '';
 
 // =========================================================================
-// CONFIGURAÇÃO DO FIREBASE (COM BASE64)
+// INICIALIZACAO FIREBASE ADMIN
 // =========================================================================
-let serviceAccount = {};
+// ID EXATO E CORRIGIDO DA PELADA DE VÔLEI
+const PELADA_ID = '1777572541567'; 
+const APP_ID = 'meu-pelada-manager';
 
-if (process.env.FIREBASE_CREDENTIALS_BASE64) {
-    try {
-        const buff = Buffer.from(process.env.FIREBASE_CREDENTIALS_BASE64, 'base64');
-        const decodedString = buff.toString('utf-8');
-        serviceAccount = JSON.parse(decodedString);
-    } catch (e) {
-        console.error('❌ Erro ao decodificar a chave Base64 do Firebase:', e);
-    }
-} else {
-    console.log('⚠️ AVISO: Variável FIREBASE_CREDENTIALS_BASE64 não encontrada.');
-}
-
+// Lê a chave em Base64 do Render e converte de volta para JSON
+const firebaseBase64 = process.env.FIREBASE_CREDENTIALS_BASE64;
 let db;
-if (Object.keys(serviceAccount).length > 0) {
-    try {
-        const appFirebase = initializeApp({
+
+try {
+    if (!firebaseBase64) {
+        console.error("⚠️ Variável FIREBASE_CREDENTIALS_BASE64 não encontrada!");
+    } else {
+        const decodedKey = Buffer.from(firebaseBase64, 'base64').toString('utf-8');
+        const serviceAccount = JSON.parse(decodedKey);
+
+        initializeApp({
             credential: cert(serviceAccount)
         });
-        db = getFirestore(appFirebase);
-        console.log('✅ Firebase Admin conectado com sucesso!');
-    } catch (firebaseError) {
-        console.error('❌ Erro ao inicializar o Firebase:', firebaseError.message);
-    }
-} else {
-    console.log('⚠️ AVISO: Chave do Firebase falhou. O Bot não conseguirá ler os jogadores.');
-}
 
-const APP_ID = 'meu-pelada-manager';
-const PELADA_ID = 1777548631874; 
+        db = getFirestore();
+        console.log("✅ Firebase Admin conectado com sucesso!");
+    }
+} catch (error) {
+    console.error("❌ Erro ao inicializar o Firebase:", error.message);
+}
 
 // =========================================================================
 // BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
@@ -134,8 +129,10 @@ async function usePostgresAuthState() {
 }
 
 // =========================================================================
-// CONEXÃO COM O WHATSAPP
+// CONEXÃO WHATSAPP E INTEGRAÇÃO FIREBASE
 // =========================================================================
+
+// JID do seu Grupo do WhatsApp
 const GRUPO_JID = '120363430234145988@g.us'; 
 let sock;
 
@@ -145,8 +142,8 @@ async function connectToWhatsApp() {
     sock = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false, // Ignora histórico antigo para evitar Timeout no Render
-        markOnlineOnConnect: false // Fica invisível ao conectar para economizar processamento
+        // RESOLVE O ERRO DE TIMEOUT! Evita baixar mensagens antigas e trava o servidor
+        syncFullHistory: false 
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -174,32 +171,50 @@ async function connectToWhatsApp() {
 }
 
 // =========================================================================
-// BUSCA NO FIREBASE E FORMATACAO DAS LISTAS
+// FUNÇÃO PARA BUSCAR MENSALISTAS NO FIREBASE (À Prova de Balas)
 // =========================================================================
 
 async function getMensalistasDoFirebase() {
+    if (!db) {
+        console.error('❌ Firebase não está configurado.');
+        return [];
+    }
+
     try {
-        if (!PELADA_ID) throw new Error("PELADA_ID não configurado.");
-        if (!db) throw new Error("Banco de dados do Firebase não inicializado.");
+        console.log("🔍 Buscando jogadores no Firebase de forma flexivel...");
         
-        // Puxa da coleção de jogadores do nosso App
-        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`)
-            .where('peladaId', '==', PELADA_ID)
-            .where('type', '==', 'mensalista')
-            .get();
+        // Puxa TODOS os jogadores da coleção para filtrarmos manualmente
+        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`).get();
 
         const mensalistas = [];
+        
         snapshot.forEach(doc => {
-            mensalistas.push(doc.data().name);
+            const jogador = doc.data();
+            
+            // 1. Força a comparação de ID como Texto
+            const isDoGrupo = String(jogador.peladaId) === String(PELADA_ID);
+            
+            // 2. Força a verificação do tipo ignorando maiúsculas e minúsculas
+            const isMensalista = String(jogador.type || '').toLowerCase() === 'mensalista';
+
+            if (isDoGrupo && isMensalista && jogador.name) {
+                mensalistas.push(jogador.name.trim());
+            }
         });
 
-        // Retorna a lista em ordem alfabética para ficar bonito no zap
+        console.log(`✅ A busca encontrou ${mensalistas.length} mensalistas no total.`);
+        
+        // Retorna a lista em ordem alfabética
         return mensalistas.sort();
     } catch (error) {
         console.error('❌ Erro ao buscar dados no Firebase:', error);
-        return []; // Retorna vazio se der erro, pra não travar o bot
+        return [];
     }
 }
+
+// =========================================================================
+// LOGICA E FORMATACAO DAS LISTAS
+// =========================================================================
 
 function obterProximaQuarta() {
     const hoje = new Date();
@@ -222,8 +237,9 @@ function obterNomeMesAtual() {
     return meses[mesAtualIndex];
 }
 
-function gerarTextoListaSemanal(listaMensalistas) {
+async function gerarTextoListaSemanal() {
     const dataQuarta = obterProximaQuarta();
+    const mensalistas = await getMensalistasDoFirebase();
 
     let texto = `Voleizinho quarta (${dataQuarta})\n`;
     texto += `*Quadra 7 (20h às 23h)*\n\n`;
@@ -233,7 +249,7 @@ function gerarTextoListaSemanal(listaMensalistas) {
     texto += `PIX: 107.917.826-03\n\n`;
     texto += `*• - Pagar ate a segunda pelada do mês*\n`;
 
-    listaMensalistas.forEach((nome, index) => {
+    mensalistas.forEach((nome, index) => {
         texto += `${index + 1}. *${nome}*\n`;
     });
 
@@ -244,12 +260,13 @@ function gerarTextoListaSemanal(listaMensalistas) {
     return texto;
 }
 
-function gerarTextoListaRenovacao(listaMensalistas) {
+async function gerarTextoListaRenovacao() {
     const nomeMes = obterNomeMesAtual();
+    const mensalistas = await getMensalistasDoFirebase();
 
     let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
 
-    listaMensalistas.forEach((nome, index) => {
+    mensalistas.forEach((nome, index) => {
         texto += `${index + 1}. *${nome}*\n`;
     });
 
@@ -284,8 +301,7 @@ async function enviarMensagem(texto) {
 // Toda Segunda-feira às 12:00
 cron.schedule('0 12 * * 1', async () => {
     console.log('⏰ Disparando lista semanal agendada (Segunda-feira 12h)...');
-    const mensalistas = await getMensalistasDoFirebase();
-    const texto = gerarTextoListaSemanal(mensalistas);
+    const texto = await gerarTextoListaSemanal();
     await enviarMensagem(texto);
 });
 
@@ -296,48 +312,44 @@ cron.schedule('0 10 * * 6', async () => {
     
     if (diaDoMes >= 1 && diaDoMes <= 7) {
         console.log('⏰ Disparando lista de renovacao mensal agendada...');
-        const mensalistas = await getMensalistasDoFirebase();
-        const texto = gerarTextoListaRenovacao(mensalistas);
+        const texto = await gerarTextoListaRenovacao();
         await enviarMensagem(texto);
     }
 });
 
 // =========================================================================
-// ROTAS HTTP (API)
+// ROTAS HTTP (API) E PAINEL DE CONTROLE VISUAL
 // =========================================================================
 
 app.get('/', (req, res) => {
     res.send(`
         <html>
-            <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-            <body style="font-family: sans-serif; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; background-color: #f8fafc; margin: 0;">
-                <h2 style="color: #4338ca; margin-bottom: 30px; text-align: center;">🤖 Painel do Bot de Vôlei</h2>
-                
-                <button onclick="enviar('/send-lista')" style="padding: 15px 30px; margin: 10px; width: 250px; background-color: #10b981; color: white; border: none; border-radius: 12px; font-weight: bold; cursor: pointer; font-size: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-                    📲 Disparar Lista Semanal
-                </button>
-                
-                <button onclick="enviar('/send-renovacao')" style="padding: 15px 30px; margin: 10px; width: 250px; background-color: #f59e0b; color: white; border: none; border-radius: 12px; font-weight: bold; cursor: pointer; font-size: 16px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-                    🔄 Disparar Renovação
-                </button>
-                
-                <p id="status" style="margin-top: 20px; color: #64748b; font-size: 14px; font-weight: bold;"></p>
-
-                <script>
-                    function enviar(rota) {
-                        document.getElementById('status').innerText = "Enviando comando... Aguarde!";
-                        fetch(rota, { method: 'POST' })
-                            .then(response => response.json())
-                            .then(data => {
-                                document.getElementById('status').innerText = data.mensagem + " ✅ Verifique o WhatsApp!";
-                                document.getElementById('status').style.color = "#10b981";
-                            })
-                            .catch(err => {
-                                document.getElementById('status').innerText = "Erro ao enviar. Veja os logs.";
-                                document.getElementById('status').style.color = "#ef4444";
-                            });
-                    }
-                </script>
+            <head>
+                <meta name="viewport" content="width=device-width, initial-scale=1">
+                <title>Painel do Bot</title>
+                <style>
+                    body { font-family: sans-serif; background-color: #f0f2f5; display: flex; flex-direction: column; align-items: center; padding-top: 50px; }
+                    .card { background: white; padding: 30px; border-radius: 15px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); text-align: center; max-width: 400px; width: 90%; }
+                    button { width: 100%; padding: 15px; margin: 10px 0; border: none; border-radius: 8px; font-weight: bold; font-size: 16px; cursor: pointer; color: white; transition: 0.2s; }
+                    .btn-lista { background-color: #25D366; }
+                    .btn-lista:hover { background-color: #1DA851; }
+                    .btn-renov { background-color: #34B7F1; }
+                    .btn-renov:hover { background-color: #2AA2D6; }
+                </style>
+            </head>
+            <body>
+                <div class="card">
+                    <h2 style="margin-top:0; color: #333;">🏐 Painel do Bot</h2>
+                    <p style="color: #666; font-size: 14px; margin-bottom: 25px;">WhatsApp e Banco de Dados estão Conectados.</p>
+                    
+                    <button class="btn-lista" onclick="fetch('/send-lista').then(()=>alert('Comando Enviado! Verifique o grupo.'))">
+                        📅 Disparar Lista Semanal
+                    </button>
+                    
+                    <button class="btn-renov" onclick="fetch('/send-renovacao').then(()=>alert('Comando Enviado! Verifique o grupo.'))">
+                        🔄 Disparar Lista Renovação
+                    </button>
+                </div>
             </body>
         </html>
     `);
@@ -358,32 +370,22 @@ app.get('/qrcode', (req, res) => {
     `);
 });
 
-app.post('/send-lista', async (req, res) => {
-    try {
-        const mensalistas = await getMensalistasDoFirebase();
-        const texto = gerarTextoListaSemanal(mensalistas);
-        const enviado = await enviarMensagem(texto);
-        if (enviado) {
-            return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
-        }
-        return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
-    } catch(e) {
-        return res.status(500).json({ status: 'Erro', mensagem: e.message });
+app.get('/send-lista', async (req, res) => {
+    const texto = await gerarTextoListaSemanal();
+    const enviado = await enviarMensagem(texto);
+    if (enviado) {
+        return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista semanal enviada!' });
     }
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
 });
 
-app.post('/send-renovacao', async (req, res) => {
-    try {
-        const mensalistas = await getMensalistasDoFirebase();
-        const texto = gerarTextoListaRenovacao(mensalistas);
-        const enviado = await enviarMensagem(texto);
-        if (enviado) {
-            return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista de renovacao enviada!' });
-        }
-        return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
-    } catch(e) {
-        return res.status(500).json({ status: 'Erro', mensagem: e.message });
+app.get('/send-renovacao', async (req, res) => {
+    const texto = await gerarTextoListaRenovacao();
+    const enviado = await enviarMensagem(texto);
+    if (enviado) {
+        return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista de renovacao enviada!' });
     }
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
 });
 
 // =========================================================================

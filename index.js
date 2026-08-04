@@ -3,12 +3,14 @@ const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, prot
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
+const cors = require('cors'); // <-- NOVO: Importando o CORS
 
 // IMPORTAÇÃO MODULAR (Corrige o erro de "cert" e "firestore")
 const { initializeApp, cert } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 
 const app = express();
+app.use(cors()); // <-- NOVO: Permite que o App no CodeSandbox envie comandos para cá
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
@@ -384,6 +386,18 @@ app.get('/send-renovacao', async (req, res) => {
     const enviado = await enviarMensagem(texto);
     if (enviado) {
         return res.status(200).json({ status: 'Sucesso', mensagem: 'Lista de renovacao enviada!' });
+    }
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
+});
+
+// NOVO: Rota para receber textos personalizados (como a lista de devedores) do App
+app.post('/send-custom', async (req, res) => {
+    const { text } = req.body;
+    if (!text) return res.status(400).json({ status: 'Erro', mensagem: 'Texto não fornecido.' });
+    
+    const enviado = await enviarMensagem(text);
+    if (enviado) {
+        return res.status(200).json({ status: 'Sucesso', mensagem: 'Mensagem enviada com sucesso!' });
     }
     return res.status(500).json({ status: 'Erro', mensagem: 'Falha ao enviar mensagem.' });
 });

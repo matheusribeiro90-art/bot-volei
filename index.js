@@ -3,13 +3,13 @@ const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, prot
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
-const cors = require('cors'); 
+const cors = require('cors');
 
 const { initializeApp, cert } = require('firebase-admin/app');
 const { getFirestore } = require('firebase-admin/firestore');
 
 const app = express();
-app.use(cors()); 
+app.use(cors());
 app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
@@ -31,11 +31,11 @@ try {
         const decodedKey = Buffer.from(firebaseBase64, 'base64').toString('utf-8');
         const serviceAccount = JSON.parse(decodedKey);
 
-        initializeApp({
+        const fbApp = initializeApp({
             credential: cert(serviceAccount)
         });
 
-        db = getFirestore();
+        db = getFirestore(fbApp);
         console.log("✅ Firebase Admin conectado com sucesso!");
     }
 } catch (error) {
@@ -140,8 +140,8 @@ async function connectToWhatsApp() {
     sock = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false,
-        markOnlineOnConnect: false // <-- Isso impede que o bot roube as notificações do celular!
+        syncFullHistory: false, // Ignora mensagens antigas
+        markOnlineOnConnect: false // Tenta nao puxar as notificacoes
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -165,9 +165,8 @@ async function connectToWhatsApp() {
             if (shouldReconnect) {
                 connectToWhatsApp();
             } else {
-                console.log('🚨 Sessão desconectada do celular! Limpando banco de dados...');
+                console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
-                    console.log('Banco limpo. Reiniciando servidor para gerar novo QR Code...');
                     qrCodeImage = '';
                     setTimeout(() => process.exit(0), 1500); 
                 });
@@ -175,6 +174,8 @@ async function connectToWhatsApp() {
         } else if (connection === 'open') {
             console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
             qrCodeImage = '';
+            // Força o bot a ficar "Invisível/Offline" logo após conectar
+            sock.sendPresenceUpdate('unavailable');
         }
     });
 }
@@ -333,7 +334,7 @@ app.get('/', (req, res) => {
                     </button>
 
                     <hr style="margin: 20px 0; border: 0; border-top: 1px solid #eee;">
-                    <p style="color: #666; font-size: 12px; margin-bottom: 5px;">Bot travou ou não gera QR Code?</p>
+                    <p style="color: #666; font-size: 12px; margin-bottom: 5px;">Bot travou, não gera QR Code ou bloqueia notificações?</p>
                     <button class="btn-reset" onclick="if(confirm('Tem certeza? Isso vai deslogar o bot e gerar um QR Code novo.')) { window.location.href='/reset'; }">
                         🔌 Forçar Desconexão (Reset)
                     </button>
@@ -367,7 +368,6 @@ app.get('/qrcode', (req, res) => {
     `);
 });
 
-// ROTA MAGICA: Zera a sessão presa no banco de dados e reinicia o servidor
 app.get('/reset', async (req, res) => {
     try {
         await pool.query('DELETE FROM whatsapp_auth;');

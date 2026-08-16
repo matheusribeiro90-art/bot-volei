@@ -140,7 +140,8 @@ async function connectToWhatsApp() {
     sock = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false 
+        syncFullHistory: false,
+        markOnlineOnConnect: false // <-- Isso impede que o bot roube as notificações do celular!
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -165,11 +166,10 @@ async function connectToWhatsApp() {
                 connectToWhatsApp();
             } else {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados...');
-                // Se foi deslogado (botão "Sair" no celular), apaga o banco para forçar novo QR Code
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
                     console.log('Banco limpo. Reiniciando servidor para gerar novo QR Code...');
                     qrCodeImage = '';
-                    setTimeout(() => process.exit(0), 1500); // Força o Render a reiniciar o bot
+                    setTimeout(() => process.exit(0), 1500); 
                 });
             }
         } else if (connection === 'open') {
@@ -187,16 +187,22 @@ async function getMensalistasDoFirebase() {
     try {
         const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`).get();
         const mensalistas = [];
+        
         snapshot.forEach(doc => {
             const jogador = doc.data();
-            const isDoGrupo = String(jogador.peladaId) === String(PELADA_ID);
-            const isMensalista = String(jogador.type || '').toLowerCase() === 'mensalista';
+            
+            const dbPeladaId = String(jogador.peladaId).trim();
+            const targetPeladaId = String(PELADA_ID).trim();
+            const isDoGrupo = dbPeladaId === targetPeladaId;
+            
+            const isMensalista = String(jogador.type || '').trim().toLowerCase() === 'mensalista';
 
             if (isDoGrupo && isMensalista && jogador.name) {
                 mensalistas.push(jogador.name.trim());
             }
         });
-        return mensalistas.sort();
+        
+        return mensalistas.sort((a, b) => a.localeCompare(b));
     } catch (error) {
         console.error('❌ Erro ao buscar dados no Firebase:', error);
         return [];
@@ -373,7 +379,6 @@ app.get('/reset', async (req, res) => {
                 <p>Aguarde uns 15 segundos e <a href="/qrcode" style="color:blue;">clique aqui para ver o novo QR Code</a>.</p>
             </div>
         `);
-        // Mata o processo para o Render reiniciar a aplicação limpa
         setTimeout(() => process.exit(0), 1000);
     } catch (error) {
         res.send('<h2 style="color: red;">Erro ao apagar banco de dados.</h2>' + error.message);
@@ -383,23 +388,23 @@ app.get('/reset', async (req, res) => {
 app.get('/send-lista', async (req, res) => {
     const texto = await gerarTextoListaSemanal();
     const enviado = await enviarMensagem(texto);
-    if (enviado) return res.status(200).json({ status: 'Sucesso' });
-    return res.status(500).json({ status: 'Erro' });
+    if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
 app.get('/send-renovacao', async (req, res) => {
     const texto = await gerarTextoListaRenovacao();
     const enviado = await enviarMensagem(texto);
-    if (enviado) return res.status(200).json({ status: 'Sucesso' });
-    return res.status(500).json({ status: 'Erro' });
+    if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
 app.post('/send-custom', async (req, res) => {
     const { text } = req.body;
-    if (!text) return res.status(400).json({ status: 'Erro' });
+    if (!text) return res.status(400).json({ status: 'Erro', mensagem: 'Texto não fornecido' });
     const enviado = await enviarMensagem(text);
-    if (enviado) return res.status(200).json({ status: 'Sucesso' });
-    return res.status(500).json({ status: 'Erro' });
+    if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
 // =========================================================================

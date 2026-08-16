@@ -1,5 +1,5 @@
 const express = require('express');
-const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto, Browsers } = require('@whiskeysockets/baileys');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
@@ -16,7 +16,7 @@ const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
 
 // =========================================================================
-// INICIALIZACAO FIREBASE ADMIN
+// INICIALIZAÇÃO FIREBASE ADMIN
 // =========================================================================
 const PELADA_ID = '1777572541567'; 
 const APP_ID = 'meu-pelada-manager';
@@ -140,13 +140,15 @@ async function connectToWhatsApp() {
     sock = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false, // Ignora mensagens antigas
-        markOnlineOnConnect: false // Tenta nao puxar as notificacoes
+        syncFullHistory: false, 
+        markOnlineOnConnect: false, // Impede que envie presença Online ao conectar
+        browser: Browsers.macOS('Desktop'),
+        fireInitQueries: false
     });
 
     sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', (update) => {
+    sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
@@ -174,8 +176,12 @@ async function connectToWhatsApp() {
         } else if (connection === 'open') {
             console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
             qrCodeImage = '';
-            // Força o bot a ficar "Invisível/Offline" logo após conectar
-            sock.sendPresenceUpdate('unavailable');
+            // Força modo indisponível imediatamente após a conexão
+            try {
+                await sock.sendPresenceUpdate('unavailable');
+            } catch (e) {
+                console.log('Aviso ao ajustar presença:', e.message);
+            }
         }
     });
 }
@@ -275,6 +281,8 @@ async function enviarMensagem(texto) {
     if (!sock) return false;
     try {
         await sock.sendMessage(GRUPO_JID, { text: texto });
+        // Mantém presença offline após o envio
+        await sock.sendPresenceUpdate('unavailable');
         return true;
     } catch (error) {
         console.error('❌ Erro ao enviar mensagem:', error);
@@ -283,7 +291,7 @@ async function enviarMensagem(texto) {
 }
 
 // =========================================================================
-// AGENDAMENTOS AUTOMATICOS (CRON)
+// AGENDAMENTOS AUTOMÁTICOS (CRON)
 // =========================================================================
 cron.schedule('0 12 * * 1', async () => {
     const texto = await gerarTextoListaSemanal();
@@ -408,7 +416,7 @@ app.post('/send-custom', async (req, res) => {
 });
 
 // =========================================================================
-// INICIALIZACAO
+// INICIALIZAÇÃO
 // =========================================================================
 app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);

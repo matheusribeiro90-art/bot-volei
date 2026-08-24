@@ -1,5 +1,5 @@
 const express = require('express');
-const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto, Browsers } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto } = require('@whiskeysockets/baileys');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
@@ -16,7 +16,7 @@ const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
 
 // =========================================================================
-// INICIALIZAÇÃO FIREBASE ADMIN
+// INICIALIZACAO FIREBASE ADMIN
 // =========================================================================
 const PELADA_ID = '1777572541567'; 
 const APP_ID = 'meu-pelada-manager';
@@ -134,34 +134,19 @@ async function usePostgresAuthState() {
 const GRUPO_JID = '120363430234145988@g.us'; 
 let sock;
 
-async function forceOfflineState() {
-    if (sock) {
-        try {
-            await sock.sendPresenceUpdate('unavailable');
-            console.log('👻 Bot entrou em Modo Fantasma (Desconectado da tela).');
-        } catch (e) {
-            console.error('Falha ao aplicar Modo Fantasma:', e.message);
-        }
-    }
-}
-
 async function connectToWhatsApp() {
     const { state, saveCreds } = await usePostgresAuthState();
 
     sock = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false, 
-        markOnlineOnConnect: false, // CRÍTICO: Não emitir 'available' na inicialização
-        browser: Browsers.macOS('Desktop'),
-        fireInitQueries: false,
-        // Impede de buscar recibos e status do servidor
-        generateHighQualityLinkPreview: false,
+        syncFullHistory: false, // Ignora mensagens antigas
+        markOnlineOnConnect: false // Tenta nao puxar as notificacoes
     });
 
     sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', async (update) => {
+    sock.ev.on('connection.update', (update) => {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
@@ -178,7 +163,7 @@ async function connectToWhatsApp() {
             console.log('⚠️ Conexão fechada. Motivo:', statusCode, 'Reconectar?', shouldReconnect);
             
             if (shouldReconnect) {
-                setTimeout(connectToWhatsApp, 5000);
+                connectToWhatsApp();
             } else {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
@@ -189,19 +174,9 @@ async function connectToWhatsApp() {
         } else if (connection === 'open') {
             console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
             qrCodeImage = '';
-            
-            // Força modo indisponível imediatamente após a conexão, e repete após 5 segundos para garantir
-            await forceOfflineState();
-            setTimeout(forceOfflineState, 5000);
-            
-            // Mantém um intervalo forçando offline para evitar que reconexões internas disparem os alertas do celular
-            setInterval(forceOfflineState, 60000); 
+            // Força o bot a ficar "Invisível/Offline" logo após conectar
+            sock.sendPresenceUpdate('unavailable');
         }
-    });
-
-    // CRÍTICO: Sempre que o WhatsApp enviar dados de presença pra gente, nós dizemos que não estamos disponíveis
-    sock.ev.on('presence.update', async () => {
-         await forceOfflineState();
     });
 }
 
@@ -300,8 +275,6 @@ async function enviarMensagem(texto) {
     if (!sock) return false;
     try {
         await sock.sendMessage(GRUPO_JID, { text: texto });
-        // Mantém presença offline após o envio
-        await forceOfflineState();
         return true;
     } catch (error) {
         console.error('❌ Erro ao enviar mensagem:', error);
@@ -310,7 +283,7 @@ async function enviarMensagem(texto) {
 }
 
 // =========================================================================
-// AGENDAMENTOS AUTOMÁTICOS (CRON)
+// AGENDAMENTOS AUTOMATICOS (CRON)
 // =========================================================================
 cron.schedule('0 12 * * 1', async () => {
     const texto = await gerarTextoListaSemanal();
@@ -435,11 +408,9 @@ app.post('/send-custom', async (req, res) => {
 });
 
 // =========================================================================
-// INICIALIZAÇÃO
+// INICIALIZACAO
 // =========================================================================
 app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
     connectToWhatsApp();
 });
-```eof
-

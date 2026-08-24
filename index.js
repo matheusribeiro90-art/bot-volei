@@ -134,6 +134,17 @@ async function usePostgresAuthState() {
 const GRUPO_JID = '120363430234145988@g.us'; 
 let sock;
 
+async function forceOfflineState() {
+    if (sock) {
+        try {
+            await sock.sendPresenceUpdate('unavailable');
+            console.log('👻 Bot entrou em Modo Fantasma (Desconectado da tela).');
+        } catch (e) {
+            console.error('Falha ao aplicar Modo Fantasma:', e.message);
+        }
+    }
+}
+
 async function connectToWhatsApp() {
     const { state, saveCreds } = await usePostgresAuthState();
 
@@ -141,9 +152,11 @@ async function connectToWhatsApp() {
         auth: state,
         printQRInTerminal: false,
         syncFullHistory: false, 
-        markOnlineOnConnect: false, // Impede que envie presença Online ao conectar
+        markOnlineOnConnect: false, // CRÍTICO: Não emitir 'available' na inicialização
         browser: Browsers.macOS('Desktop'),
-        fireInitQueries: false
+        fireInitQueries: false,
+        // Impede de buscar recibos e status do servidor
+        generateHighQualityLinkPreview: false,
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -165,7 +178,7 @@ async function connectToWhatsApp() {
             console.log('⚠️ Conexão fechada. Motivo:', statusCode, 'Reconectar?', shouldReconnect);
             
             if (shouldReconnect) {
-                connectToWhatsApp();
+                setTimeout(connectToWhatsApp, 5000);
             } else {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
@@ -176,13 +189,19 @@ async function connectToWhatsApp() {
         } else if (connection === 'open') {
             console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
             qrCodeImage = '';
-            // Força modo indisponível imediatamente após a conexão
-            try {
-                await sock.sendPresenceUpdate('unavailable');
-            } catch (e) {
-                console.log('Aviso ao ajustar presença:', e.message);
-            }
+            
+            // Força modo indisponível imediatamente após a conexão, e repete após 5 segundos para garantir
+            await forceOfflineState();
+            setTimeout(forceOfflineState, 5000);
+            
+            // Mantém um intervalo forçando offline para evitar que reconexões internas disparem os alertas do celular
+            setInterval(forceOfflineState, 60000); 
         }
+    });
+
+    // CRÍTICO: Sempre que o WhatsApp enviar dados de presença pra gente, nós dizemos que não estamos disponíveis
+    sock.ev.on('presence.update', async () => {
+         await forceOfflineState();
     });
 }
 
@@ -282,7 +301,7 @@ async function enviarMensagem(texto) {
     try {
         await sock.sendMessage(GRUPO_JID, { text: texto });
         // Mantém presença offline após o envio
-        await sock.sendPresenceUpdate('unavailable');
+        await forceOfflineState();
         return true;
     } catch (error) {
         console.error('❌ Erro ao enviar mensagem:', error);
@@ -422,3 +441,5 @@ app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
     connectToWhatsApp();
 });
+```eof
+

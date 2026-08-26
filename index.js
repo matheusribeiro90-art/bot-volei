@@ -15,9 +15,6 @@ app.use(express.json());
 const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
 
-// =========================================================================
-// INICIALIZAÇÃO FIREBASE ADMIN
-// =========================================================================
 const PELADA_ID = '1777572541567'; 
 const APP_ID = 'meu-pelada-manager';
 
@@ -42,9 +39,6 @@ try {
     console.error("❌ Erro ao inicializar o Firebase:", error.message);
 }
 
-// =========================================================================
-// BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
-// =========================================================================
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: { rejectUnauthorized: false }
@@ -126,10 +120,6 @@ async function usePostgresAuthState() {
         saveCreds: () => writeData(creds, 'creds')
     };
 }
-
-// =========================================================================
-// CONEXÃO WHATSAPP E INTEGRAÇÃO FIREBASE
-// =========================================================================
 
 const GRUPO_JID = '120363430234145988@g.us'; 
 let sock;
@@ -312,9 +302,6 @@ async function enviarMensagem(texto) {
     }
 }
 
-// =========================================================================
-// AGENDAMENTOS AUTOMÁTICOS (CRON)
-// =========================================================================
 cron.schedule('0 12 * * 1', async () => {
     const texto = await gerarTextoListaSemanal();
     await enviarMensagem(texto);
@@ -334,9 +321,6 @@ cron.schedule('0 10 * * 6', async () => {
     }
 });
 
-// =========================================================================
-// ROTAS HTTP (API) E PAINEL DE CONTROLE VISUAL
-// =========================================================================
 app.get('/', (req, res) => {
     res.send(`
         <html>
@@ -442,13 +426,7 @@ app.post('/send-custom', async (req, res) => {
     return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
-// =========================================================================
-// INICIALIZAÇÃO
-// =========================================================================
 app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
     connectToWhatsApp();
 });
-```eof
-
-Com isso lá no Render, faça o ciclo: botão "Forçar Desconexão", ler QR code de novo. Ele vai fazer a reconexão exigida pelo erro 515 de forma segura, mantendo o "Modo Fantasma"!

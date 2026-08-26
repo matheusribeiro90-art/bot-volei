@@ -16,7 +16,7 @@ const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
 
 // =========================================================================
-// INICIALIZACAO FIREBASE ADMIN
+// INICIALIZAÇÃO FIREBASE ADMIN
 // =========================================================================
 const PELADA_ID = '1777572541567'; 
 const APP_ID = 'meu-pelada-manager';
@@ -128,7 +128,7 @@ async function usePostgresAuthState() {
 }
 
 // =========================================================================
-// CONEXÃO WHATSAPP E INTEGRAÇÃO FIREBASE
+// CONEXÃO WHATSAPP - MODO SILENCIOSO / DORMINHOCO
 // =========================================================================
 
 const GRUPO_JID = '120363430234145988@g.us'; 
@@ -140,13 +140,17 @@ async function connectToWhatsApp() {
     sock = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false, // Ignora mensagens antigas
-        markOnlineOnConnect: false // Tenta nao puxar as notificacoes
+        syncFullHistory: false, 
+        markOnlineOnConnect: false, // CRÍTICO: Não emitir 'available' na inicialização
+        browser: ['Gestor Bot', 'Chrome', '1.0.0'], // CRÍTICO: Não usar a palavra 'Desktop' ou 'Ubuntu'
+        fireInitQueries: false,
+        generateHighQualityLinkPreview: false,
+        emitOwnEvents: false
     });
 
     sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', (update) => {
+    sock.ev.on('connection.update', async (update) => {
         const { connection, lastDisconnect, qr } = update;
 
         if (qr) {
@@ -163,7 +167,7 @@ async function connectToWhatsApp() {
             console.log('⚠️ Conexão fechada. Motivo:', statusCode, 'Reconectar?', shouldReconnect);
             
             if (shouldReconnect) {
-                connectToWhatsApp();
+                setTimeout(connectToWhatsApp, 5000);
             } else {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
@@ -174,11 +178,21 @@ async function connectToWhatsApp() {
         } else if (connection === 'open') {
             console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
             qrCodeImage = '';
-            // Força o bot a ficar "Invisível/Offline" logo após conectar
-            sock.sendPresenceUpdate('unavailable');
+            
+            // Mandamos apenas uma única vez que estamos offline e o bot dorme.
+            // Sem setInterval, sem ficar escutando atualizações ativamente.
+            try {
+                await sock.sendPresenceUpdate('unavailable');
+            } catch (e) {
+                console.log('Aviso ao ajustar presença inicial:', e.message);
+            }
         }
     });
 }
+
+// =========================================================================
+// FUNÇÕES DE DADOS E ENVIO
+// =========================================================================
 
 async function getMensalistasDoFirebase() {
     if (!db) {
@@ -275,6 +289,10 @@ async function enviarMensagem(texto) {
     if (!sock) return false;
     try {
         await sock.sendMessage(GRUPO_JID, { text: texto });
+        // Fica offline instantaneamente após enviar a mensagem para não manter a porta quente
+        setTimeout(() => {
+            sock.sendPresenceUpdate('unavailable').catch(()=>{});
+        }, 1000);
         return true;
     } catch (error) {
         console.error('❌ Erro ao enviar mensagem:', error);
@@ -283,7 +301,7 @@ async function enviarMensagem(texto) {
 }
 
 // =========================================================================
-// AGENDAMENTOS AUTOMATICOS (CRON)
+// AGENDAMENTOS AUTOMÁTICOS (CRON)
 // =========================================================================
 cron.schedule('0 12 * * 1', async () => {
     const texto = await gerarTextoListaSemanal();
@@ -408,7 +426,7 @@ app.post('/send-custom', async (req, res) => {
 });
 
 // =========================================================================
-// INICIALIZACAO
+// INICIALIZAÇÃO
 // =========================================================================
 app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);

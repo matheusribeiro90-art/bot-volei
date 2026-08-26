@@ -15,6 +15,9 @@ app.use(express.json());
 const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
 
+// =========================================================================
+// INICIALIZAÇÃO FIREBASE ADMIN
+// =========================================================================
 const PELADA_ID = '1777572541567'; 
 const APP_ID = 'meu-pelada-manager';
 
@@ -39,6 +42,9 @@ try {
     console.error("❌ Erro ao inicializar o Firebase:", error.message);
 }
 
+// =========================================================================
+// BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
+// =========================================================================
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
     ssl: { rejectUnauthorized: false }
@@ -121,6 +127,10 @@ async function usePostgresAuthState() {
     };
 }
 
+// =========================================================================
+// CONEXÃO WHATSAPP E INTEGRAÇÃO FIREBASE
+// =========================================================================
+
 const GRUPO_JID = '120363430234145988@g.us'; 
 let sock;
 
@@ -148,7 +158,6 @@ async function connectToWhatsApp() {
         generateHighQualityLinkPreview: false,
     });
 
-    // É preciso um pequeno atraso para evitar chamadas duplicadas ao salvar a sessão logo no QR
     let saveTimeout;
     sock.ev.on('creds.update', (update) => {
         clearTimeout(saveTimeout);
@@ -167,19 +176,20 @@ async function connectToWhatsApp() {
 
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
-            // Verifica se é erro 515 (Restart Required) ou qualquer outro que não seja LoggedOut
+            // Se o erro for 401 (desconectado do celular), não tentamos reconectar usando a sessão velha
             const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
             
-            console.log(`⚠️ Conexão fechada. Código: ${statusCode}. Reconectar? ${shouldReconnect}`);
+            console.log(`⚠️ Conexão fechada. Código: ${statusCode}. Reconectar automático? ${shouldReconnect}`);
             
             if (shouldReconnect) {
-                console.log('🔄 Reiniciando a conexão em 2 segundos...');
+                console.log('🔄 Reiniciando a conexão em 2 segundos (Proteção Erro 515)...');
                 setTimeout(connectToWhatsApp, 2000);
             } else {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
                     qrCodeImage = '';
-                    setTimeout(() => process.exit(0), 1500); 
+                    // Em vez de matar o servidor (process.exit), apenas inicia o processo do zero
+                    setTimeout(connectToWhatsApp, 2000);
                 });
             }
         } else if (connection === 'open') {
@@ -192,7 +202,7 @@ async function connectToWhatsApp() {
         }
     });
 
-    // CRÍTICO: Sempre que o WhatsApp enviar dados de presença pra gente, nós dizemos que não estamos disponíveis
+    // CRÍTICO: Sempre que o WhatsApp tentar ficar Online, forçamos o offline
     sock.ev.on('presence.update', async () => {
          await forceOfflineState();
     });
@@ -302,6 +312,9 @@ async function enviarMensagem(texto) {
     }
 }
 
+// =========================================================================
+// AGENDAMENTOS AUTOMÁTICOS (CRON)
+// =========================================================================
 cron.schedule('0 12 * * 1', async () => {
     const texto = await gerarTextoListaSemanal();
     await enviarMensagem(texto);
@@ -312,6 +325,7 @@ cron.schedule('0 10 * * 6', async () => {
     const proximaSemana = new Date(hoje);
     proximaSemana.setDate(hoje.getDate() + 7);
 
+    // Só dispara no último sábado do mês
     if (hoje.getMonth() !== proximaSemana.getMonth()) {
         console.log("⏰ Cron disparado: Lista de Renovação (Último sábado do mês)");
         const texto = await gerarTextoListaRenovacao();
@@ -321,6 +335,9 @@ cron.schedule('0 10 * * 6', async () => {
     }
 });
 
+// =========================================================================
+// ROTAS HTTP (API) E PAINEL DE CONTROLE VISUAL
+// =========================================================================
 app.get('/', (req, res) => {
     res.send(`
         <html>
@@ -394,11 +411,11 @@ app.get('/reset', async (req, res) => {
         res.send(`
             <div style="font-family:sans-serif;text-align:center;padding:50px;">
                 <h2 style="color: green;">Sessão apagada com sucesso! 🧹</h2>
-                <p>O servidor vai reiniciar sozinho nos próximos segundos.</p>
-                <p>Aguarde uns 15 segundos e <a href="/qrcode" style="color:blue;">clique aqui para ver o novo QR Code</a>.</p>
+                <p>Aguarde uns 5 segundos e <a href="/qrcode" style="color:blue;">clique aqui para ver o novo QR Code</a>.</p>
             </div>
         `);
-        setTimeout(() => process.exit(0), 1000);
+        // Inicia nova conexão do zero sem matar o servidor
+        setTimeout(connectToWhatsApp, 2000);
     } catch (error) {
         res.send('<h2 style="color: red;">Erro ao apagar banco de dados.</h2>' + error.message);
     }
@@ -426,6 +443,9 @@ app.post('/send-custom', async (req, res) => {
     return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
+// =========================================================================
+// INICIALIZAÇÃO
+// =========================================================================
 app.listen(PORT, () => {
     console.log(`Servidor rodando na porta ${PORT}`);
     connectToWhatsApp();

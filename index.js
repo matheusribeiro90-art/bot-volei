@@ -229,13 +229,12 @@ async function iniciarPareamentoQRCode() {
             console.log("🎉 Pareamento concluído! O Banco de Dados já tem a sua sessão.");
             qrCodeImage = '';
             
-            // Depois de ler o código, mata essa conexão contínua! 
-            // Agora os disparos vão funcionar por demanda.
+            // Dá tempo para o WhatsApp do celular terminar a configuração de segurança antes de desligar (60 segundos)
             setTimeout(() => {
                 console.log("💤 Desligando conexão de pareamento. Pronto para Modo Fantasma.");
                 isGeneratingQR = false;
                 if(socket.ws) socket.ws.close();
-            }, 3000);
+            }, 60000);
         }
 
         if (connection === 'close') {

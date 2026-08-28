@@ -14,6 +14,7 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 let qrCodeImage = '';
+let isGeneratingQR = false; 
 
 // =========================================================================
 // INICIALIZAÇÃO FIREBASE ADMIN
@@ -43,7 +44,7 @@ try {
 }
 
 // =========================================================================
-// BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
+// BANCO DE DADOS POSTGRESQL (NEON DB - PERSISTÊNCIA DE SESSÃO)
 // =========================================================================
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -128,86 +129,126 @@ async function usePostgresAuthState() {
 }
 
 // =========================================================================
-// CONEXÃO WHATSAPP (MODO FANTASMA)
+// MODO "DISPARO RÁPIDO": CONECTA, ENVIA E MORRE (PROTEGE NOTIFICAÇÕES)
 // =========================================================================
 const GRUPO_JID = '120363430234145988@g.us'; 
-let sock;
 
-async function forceOfflineState() {
-    if (sock) {
-        try {
-            await sock.sendPresenceUpdate('unavailable');
-            console.log('👻 Bot entrou em Modo Fantasma (Desconectado da tela).');
-        } catch (e) {
-            console.error('Falha ao aplicar Modo Fantasma:', e.message);
-        }
-    }
+async function dispararMensagemOnDemand(texto) {
+    return new Promise(async (resolve) => {
+        console.log("⚡ Acordando o WhatsApp para disparo rápido...");
+        const { state, saveCreds } = await usePostgresAuthState();
+        
+        const socket = makeWASocket({
+            auth: state,
+            printQRInTerminal: false,
+            syncFullHistory: false,
+            markOnlineOnConnect: false, // Fica invisível
+            generateHighQualityLinkPreview: false,
+            browser: Browsers.macOS('Desktop')
+        });
+
+        socket.ev.on('creds.update', saveCreds);
+
+        let timeout = setTimeout(() => {
+            console.log("⏳ Timeout: Demorou muito para conectar. Abortando...");
+            if(socket.ws) socket.ws.close();
+            resolve(false);
+        }, 20000);
+
+        socket.ev.on('connection.update', async (update) => {
+            const { connection, qr } = update;
+
+            if (qr) {
+                console.log("🚨 Sessão inexistente! O admin precisa ler o QR Code no Painel.");
+                clearTimeout(timeout);
+                if(socket.ws) socket.ws.close();
+                resolve(false);
+            }
+
+            if (connection === 'open') {
+                clearTimeout(timeout);
+                console.log("✅ Conectado! Disparando a mensagem agora...");
+                try {
+                    await socket.sendMessage(GRUPO_JID, { text: texto });
+                    console.log("✅ Mensagem enviada com sucesso no grupo!");
+                } catch (e) {
+                    console.error("❌ Falha no envio:", e.message);
+                }
+                
+                // MÁGICA: Após 2 segundos do envio, fechamos a conexão. As notificações ficam a salvo!
+                setTimeout(() => {
+                    console.log("💤 Missão cumprida. Desligando a conexão do WhatsApp Web...");
+                    if(socket.ws) socket.ws.close();
+                    resolve(true);
+                }, 2000);
+            }
+        });
+    });
 }
 
-async function connectToWhatsApp() {
-    const { state, saveCreds } = await usePostgresAuthState();
+// =========================================================================
+// ROTINA DE LEITURA DO QR CODE (PAINEL)
+// =========================================================================
+async function iniciarPareamentoQRCode() {
+    if (isGeneratingQR) return; 
+    isGeneratingQR = true;
+    qrCodeImage = '';
 
-    sock = makeWASocket({
+    console.log("📸 Iniciando modo de Pareamento de QR Code...");
+    const { state, saveCreds } = await usePostgresAuthState();
+    
+    const socket = makeWASocket({
         auth: state,
         printQRInTerminal: false,
-        syncFullHistory: false, 
-        markOnlineOnConnect: false,
-        browser: Browsers.macOS('Desktop'),
-        fireInitQueries: false,
-        generateHighQualityLinkPreview: false,
+        syncFullHistory: false,
+        browser: Browsers.macOS('Desktop')
     });
 
-    let saveTimeout;
-    sock.ev.on('creds.update', (update) => {
-        clearTimeout(saveTimeout);
-        saveTimeout = setTimeout(() => saveCreds(update), 1000);
-    });
+    socket.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', async (update) => {
-        const { connection, lastDisconnect, qr } = update;
+    socket.ev.on('connection.update', (update) => {
+        const { connection, qr, lastDisconnect } = update;
 
         if (qr) {
-            console.log('✅ Novo QR Code gerado!');
             QRCode.toDataURL(qr, (err, url) => {
                 if (!err) qrCodeImage = url;
             });
         }
 
-        if (connection === 'close') {
-            const statusCode = lastDisconnect?.error?.output?.statusCode;
-            const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
-            
-            console.log(`⚠️ Conexão fechada. Código: ${statusCode}. Reconectar? ${shouldReconnect}`);
-            
-            if (shouldReconnect) {
-                console.log('🔄 Reiniciando a conexão em 2 segundos...');
-                setTimeout(connectToWhatsApp, 2000);
-            } else {
-                console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
-                pool.query('DELETE FROM whatsapp_auth;').then(() => {
-                    qrCodeImage = '';
-                    setTimeout(() => process.exit(0), 1500); 
-                });
-            }
-        } else if (connection === 'open') {
-            console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
+        if (connection === 'open') {
+            console.log("🎉 Pareamento concluído! O Banco de Dados já tem a sua sessão.");
             qrCodeImage = '';
             
-            await forceOfflineState();
-            setTimeout(forceOfflineState, 3000);
+            // Depois de ler o código, damos 60 segundos para ele salvar bem, depois mata.
+            setTimeout(() => {
+                console.log("💤 Desligando conexão de pareamento. Pronto para Modo Fantasma.");
+                isGeneratingQR = false;
+                if(socket.ws) socket.ws.close();
+            }, 60000);
         }
-    });
 
-    sock.ev.on('presence.update', async () => {
-         await forceOfflineState();
+        if (connection === 'close') {
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            isGeneratingQR = false;
+            console.log("🛑 Conexão de pareamento fechada. Código:", statusCode);
+            
+            // Se o WhatsApp der o erro 515, é o próprio sistema exigindo uma reconexão para validar as chaves.
+            if (statusCode === 515 || statusCode === DisconnectReason.restartRequired) {
+                console.log("🔄 WhatsApp exigiu reconexão (Erro 515). Reiniciando o pareamento em 2s...");
+                setTimeout(iniciarPareamentoQRCode, 2000);
+            }
+        }
     });
 }
 
 // =========================================================================
-// FUNÇÕES DO FIREBASE E GERAÇÃO DE TEXTO
+// FUNÇÕES DO FIREBASE (LISTAS) E CÁLCULOS DE DATA
 // =========================================================================
 async function getMensalistasDoFirebase() {
-    if (!db) return [];
+    if (!db) {
+        console.error('❌ Firebase não está configurado.');
+        return [];
+    }
     try {
         const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`).get();
         const mensalistas = [];
@@ -232,20 +273,13 @@ async function getMensalistasDoFirebase() {
 
 function obterProximaQuarta() {
     const hoje = new Date();
-    const diaDaSemana = hoje.getDay();
-    let diasAteQuarta = 3 - diaDaSemana;
-    if (diasAteQuarta <= 0) {
-        diasAteQuarta += 7;
-    }
+    let diasAteQuarta = 3 - hoje.getDay();
+    if (diasAteQuarta <= 0) diasAteQuarta += 7;
     const proximaQuarta = new Date(hoje);
     proximaQuarta.setDate(hoje.getDate() + diasAteQuarta);
-
-    const dia = String(proximaQuarta.getDate()).padStart(2, '0');
-    const mes = String(proximaQuarta.getMonth() + 1).padStart(2, '0');
-    return `${dia}/${mes}`;
+    return `${String(proximaQuarta.getDate()).padStart(2, '0')}/${String(proximaQuarta.getMonth() + 1).padStart(2, '0')}`;
 }
 
-// NOVA FUNÇÃO: Calcula o mês olhando para a próxima quarta-feira
 function obterNomeMesRenovacao() {
     const meses = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
     const hoje = new Date();
@@ -260,56 +294,52 @@ function obterNomeMesRenovacao() {
 }
 
 async function gerarTextoListaSemanal() {
-    texto += `Lista de espera\n`;
-    texto += `1. \n2. \n3. \n4. \n`;
-
-    return texto;
-}
-
-async function gerarTextoListaRenovacao() {
-    // Usa o cálculo inteligente do mês
-    const nomeMes = obterNomeMesRenovacao();
+    const dataQuarta = obterProximaQuarta();
     const mensalistas = await getMensalistasDoFirebase();
 
-    let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
+    // Começa a montar a variável "texto"
+    let texto = `Voleizinho quarta (${dataQuarta})\n*Quadra 7 (20h às 23h)*\n\nMensal: R$67\nAvulso 2h: R$20\nAvulso 3h: R$25\n\nPIX: 107.917.826-03\n\n*• - Pagar ate a segunda pelada do mês*\n\n`;
     
-    // Coloca as vagas até o limite de 18
-    const totalVagas = 18; 
+    const totalVagas = 18;
     for (let i = 0; i < totalVagas; i++) {
         if (mensalistas[i]) {
             texto += `${i + 1}. *${mensalistas[i]}*\n`;
         } else {
-            texto += `${i + 1}. \n`; 
+            texto += `${i + 1}. \n`;
         }
     }
     
-    texto += `\n------------------------\n`;
-    texto += `_____________\n`;
-    texto += `Lista de espera pra mensalista \n`;
-    texto += `1. \n2. \n3. \n \n`;
-    texto += `Quem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
-
+    texto += `\n----------------------\nLista de espera\n1. \n2. \n3. \n4. \n`;
     return texto;
 }
 
-async function enviarMensagem(texto) {
-    if (!sock) return false;
-    try {
-        await sock.sendMessage(GRUPO_JID, { text: texto });
-        await forceOfflineState();
-        return true;
-    } catch (error) {
-        console.error('❌ Erro ao enviar mensagem:', error);
-        return false;
+async function gerarTextoListaRenovacao() {
+    const nomeMes = obterNomeMesRenovacao();
+    const mensalistas = await getMensalistasDoFirebase();
+
+    // Começa a montar a variável "texto"
+    let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
+    
+    const totalVagas = 18;
+    for (let i = 0; i < totalVagas; i++) {
+        if (mensalistas[i]) {
+            texto += `${i + 1}. *${mensalistas[i]}*\n`;
+        } else {
+            texto += `${i + 1}. \n`;
+        }
     }
+
+    texto += `\n------------------------\n_____________\nLista de espera pra mensalista \n1. \n2. \n3. \n \nQuem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
+    return texto;
 }
 
 // =========================================================================
 // AGENDAMENTOS AUTOMÁTICOS (CRON)
 // =========================================================================
 cron.schedule('0 12 * * 1', async () => {
+    console.log("⏰ Cron disparado: Lista Semanal de Segunda-feira");
     const texto = await gerarTextoListaSemanal();
-    await enviarMensagem(texto);
+    await dispararMensagemOnDemand(texto);
 });
 
 cron.schedule('0 10 * * 6', async () => {
@@ -318,13 +348,16 @@ cron.schedule('0 10 * * 6', async () => {
     proximaSemana.setDate(hoje.getDate() + 7);
 
     if (hoje.getMonth() !== proximaSemana.getMonth()) {
+        console.log("⏰ Cron disparado: Lista de Renovação (Último sábado do mês)");
         const texto = await gerarTextoListaRenovacao();
-        await enviarMensagem(texto);
+        await dispararMensagemOnDemand(texto);
+    } else {
+        console.log("Sábado ignorado. Hoje não é o último sábado do mês.");
     }
 });
 
 // =========================================================================
-// ROTAS HTTP (API) E PAINEL DE CONTROLE
+// ROTAS HTTP (API) E PAINEL DE CONTROLE VISUAL
 // =========================================================================
 app.get('/', (req, res) => {
     res.send(`
@@ -349,12 +382,25 @@ app.get('/', (req, res) => {
             <body>
                 <div class="card">
                     <h2 style="margin-top:0; color: #333;">🏐 Painel do Bot</h2>
-                    <p style="color: #666; font-size: 14px; margin-bottom: 25px;">Modo Fantasma Ativado.</p>
-                    <button class="btn-lista" onclick="fetch('/send-lista').then(()=>alert('Enviado!'))">📅 Disparar Lista Semanal</button>
-                    <button class="btn-renov" onclick="fetch('/send-renovacao').then(()=>alert('Enviado!'))">🔄 Disparar Lista Renovação</button>
-                    <button class="btn-qr" onclick="window.location.href='/qrcode';">📱 Ver QR Code</button>
+                    <p style="color: #666; font-size: 14px; margin-bottom: 25px;">Modo Disparo Rápido Ativado (Protege suas notificações).</p>
+                    
+                    <button class="btn-lista" onclick="alert('Disparando... Aguarde uns 5 segundos!'); fetch('/send-lista');">
+                        📅 Disparar Lista Semanal
+                    </button>
+                    
+                    <button class="btn-renov" onclick="alert('Disparando... Aguarde uns 5 segundos!'); fetch('/send-renovacao');">
+                        🔄 Disparar Lista Renovação
+                    </button>
+
+                    <button class="btn-qr" onclick="window.location.href='/qrcode';">
+                        📱 Ler QR Code
+                    </button>
+
                     <hr style="margin: 20px 0; border: 0; border-top: 1px solid #eee;">
-                    <button class="btn-reset" onclick="if(confirm('Tem a certeza?')) window.location.href='/reset';">🔌 Forçar Desconexão (Reset)</button>
+                    <p style="color: #666; font-size: 12px; margin-bottom: 5px;">Apenas se mudar de número ou bugar:</p>
+                    <button class="btn-reset" onclick="if(confirm('Isso vai apagar a sua conexão atual. Tem a certeza?')) { window.location.href='/reset'; }">
+                        🔌 Forçar Desconexão (Reset)
+                    </button>
                 </div>
             </body>
         </html>
@@ -362,47 +408,84 @@ app.get('/', (req, res) => {
 });
 
 app.get('/qrcode', (req, res) => {
-    if (!qrCodeImage) {
-        return res.send('<div style="text-align:center;padding:50px;"><h2>Aguardando QR Code...</h2><button onclick="window.location.reload()">Atualizar</button><br><br><a href="/">Voltar</a></div>');
+    if (!qrCodeImage && !isGeneratingQR) {
+        iniciarPareamentoQRCode();
     }
-    res.send(`<html><body style="text-align:center;padding:50px;"><h2>Escaneie o QR Code:</h2><img src="${qrCodeImage}" width="300"/><br><button onclick="window.location.reload()">Atualizar</button></body></html>`);
+
+    if (!qrCodeImage) {
+        return res.send(`
+            <div style="font-family:sans-serif;text-align:center;padding:50px;">
+                <h2>Acordando o WhatsApp...</h2>
+                <p>Aguarde 5 segundos e clique em atualizar.</p>
+                <button onclick="window.location.reload()" style="padding:10px 20px; font-weight:bold; cursor:pointer;">Atualizar Página</button>
+                <br><br>
+                <a href="/" style="color: blue; text-decoration: underline;">Voltar para o Menu Inicial</a>
+            </div>
+        `);
+    }
+    
+    res.send(`
+        <html>
+            <body style="display:flex;justify-content:center;align-items:center;height:100vh;background-color:#f0f0f0;flex-direction:column;font-family:sans-serif;">
+                <h2>Escaneie o QR Code no seu WhatsApp:</h2>
+                <img src="${qrCodeImage}" alt="QR Code WhatsApp" style="border: 10px solid white; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); width: 300px; height: 300px;"/>
+                <p>Após ler o código, aguarde 60 segundos antes de fechar a página. A conexão ficará silenciosa para não roubar suas notificações.</p>
+                <a href="/" style="padding:10px 20px; margin-top: 10px; cursor:pointer; background: #333; color: white; text-decoration: none; border-radius: 8px;">Voltar ao Menu</a>
+            </body>
+        </html>
+    `);
 });
 
 app.get('/reset', async (req, res) => {
     try {
         await pool.query('DELETE FROM whatsapp_auth;');
         qrCodeImage = '';
-        res.send('<div style="text-align:center;padding:50px;"><h2 style="color:green;">Sessão apagada!</h2><a href="/qrcode">Gerar Novo QR Code</a></div>');
-        setTimeout(() => process.exit(0), 1000);
+        res.send(`
+            <div style="font-family:sans-serif;text-align:center;padding:50px;">
+                <h2 style="color: green;">Sessão apagada com sucesso! 🧹</h2>
+                <p>Clique abaixo para gerar um novo QR Code.</p>
+                <a href="/qrcode" style="color:blue; font-weight: bold; font-size: 18px;">Gerar Novo QR Code</a>
+            </div>
+        `);
     } catch (error) {
-        res.send('Erro: ' + error.message);
+        res.send('<h2 style="color: red;">Erro ao apagar banco de dados.</h2>' + error.message);
     }
 });
 
-// Endpoints consumidos pelo Frontend
 app.get('/send-lista', async (req, res) => {
-    const texto = await gerarTextoListaSemanal();
-    const enviado = await enviarMensagem(texto);
-    if (enviado) return res.status(200).json({ status: 'Sucesso' });
-    return res.status(500).json({ status: 'Erro' });
+    try {
+        const texto = await gerarTextoListaSemanal();
+        const enviado = await dispararMensagemOnDemand(texto);
+        if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+        return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
+    } catch (e) {
+        return res.status(500).json({ status: 'Erro', mensagem: e.message });
+    }
 });
 
 app.get('/send-renovacao', async (req, res) => {
-    const texto = await gerarTextoListaRenovacao();
-    const enviado = await enviarMensagem(texto);
-    if (enviado) return res.status(200).json({ status: 'Sucesso' });
-    return res.status(500).json({ status: 'Erro' });
+    try {
+        const texto = await gerarTextoListaRenovacao();
+        const enviado = await dispararMensagemOnDemand(texto);
+        if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+        return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
+    } catch (e) {
+        return res.status(500).json({ status: 'Erro', mensagem: e.message });
+    }
 });
 
 app.post('/send-custom', async (req, res) => {
     const { text } = req.body;
-    if (!text) return res.status(400).json({ status: 'Erro' });
-    const enviado = await enviarMensagem(text);
-    if (enviado) return res.status(200).json({ status: 'Sucesso' });
-    return res.status(500).json({ status: 'Erro' });
+    if (!text) return res.status(400).json({ status: 'Erro', mensagem: 'Texto não fornecido' });
+    const enviado = await dispararMensagemOnDemand(text);
+    if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
+// =========================================================================
+// INICIALIZAÇÃO
+// =========================================================================
 app.listen(PORT, () => {
-    console.log(`🚀 Servidor rodando na porta ${PORT}`);
-    connectToWhatsApp();
+    console.log(`🚀 Servidor Express rodando na porta ${PORT}`);
+    console.log(`💤 O WhatsApp está dormindo em Modo Fantasma para poupar suas notificações.`);
 });

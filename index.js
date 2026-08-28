@@ -232,24 +232,48 @@ async function getMensalistasDoFirebase() {
 
 function obterProximaQuarta() {
     const hoje = new Date();
-    let diasAteQuarta = 3 - hoje.getDay();
-    if (diasAteQuarta <= 0) diasAteQuarta += 7;
+    const diaDaSemana = hoje.getDay();
+    let diasAteQuarta = 3 - diaDaSemana;
+    if (diasAteQuarta <= 0) {
+        diasAteQuarta += 7;
+    }
     const proximaQuarta = new Date(hoje);
     proximaQuarta.setDate(hoje.getDate() + diasAteQuarta);
-    return `${String(proximaQuarta.getDate()).padStart(2, '0')}/${String(proximaQuarta.getMonth() + 1).padStart(2, '0')}`;
+
+    const dia = String(proximaQuarta.getDate()).padStart(2, '0');
+    const mes = String(proximaQuarta.getMonth() + 1).padStart(2, '0');
+    return `${dia}/${mes}`;
 }
 
-function obterNomeMesAtual() {
+// NOVA FUNÇÃO: Calcula o mês olhando para a próxima quarta-feira
+function obterNomeMesRenovacao() {
     const meses = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-    return meses[new Date().getMonth()];
+    const hoje = new Date();
+    let diasAteQuarta = 3 - hoje.getDay();
+    if (diasAteQuarta <= 0) {
+        diasAteQuarta += 7;
+    }
+    const proximaQuarta = new Date(hoje);
+    proximaQuarta.setDate(hoje.getDate() + diasAteQuarta);
+    
+    return meses[proximaQuarta.getMonth()];
 }
 
 async function gerarTextoListaSemanal() {
-    const dataQuarta = obterProximaQuarta();
+    texto += `Lista de espera\n`;
+    texto += `1. \n2. \n3. \n4. \n`;
+
+    return texto;
+}
+
+async function gerarTextoListaRenovacao() {
+    // Usa o cálculo inteligente do mês
+    const nomeMes = obterNomeMesRenovacao();
     const mensalistas = await getMensalistasDoFirebase();
 
-    let texto = `Voleizinho quarta (${dataQuarta})\n*Quadra 7 (20h às 23h)*\n\nMensal: R$67\nAvulso 2h: R$20\nAvulso 3h: R$25\n\nPIX: 107.917.826-03\n\n*• - Pagar ate a segunda pelada do mês*\n\n`;
+    let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
     
+    // Coloca as vagas até o limite de 18
     const totalVagas = 18; 
     for (let i = 0; i < totalVagas; i++) {
         if (mensalistas[i]) {
@@ -258,18 +282,13 @@ async function gerarTextoListaSemanal() {
             texto += `${i + 1}. \n`; 
         }
     }
+    
+    texto += `\n------------------------\n`;
+    texto += `_____________\n`;
+    texto += `Lista de espera pra mensalista \n`;
+    texto += `1. \n2. \n3. \n \n`;
+    texto += `Quem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
 
-    texto += `\n----------------------\nLista de espera\n1. \n2. \n3. \n4. \n`;
-    return texto;
-}
-
-async function gerarTextoListaRenovacao() {
-    const nomeMes = obterNomeMesAtual();
-    const mensalistas = await getMensalistasDoFirebase();
-
-    let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
-    mensalistas.forEach((nome, index) => texto += `${index + 1}. *${nome}*\n`);
-    texto += `\n------------------------\n_____________\nLista de espera pra mensalista \n1. \n2. \n3. \n \nQuem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
     return texto;
 }
 

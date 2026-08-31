@@ -152,7 +152,7 @@ async function connectToWhatsApp() {
         auth: state,
         printQRInTerminal: false,
         syncFullHistory: false, 
-        markOnlineOnConnect: false, // CRÍTICO: Não emitir 'available' na inicialização
+        markOnlineOnConnect: false, 
         browser: Browsers.macOS('Desktop'),
         fireInitQueries: false,
         generateHighQualityLinkPreview: false,
@@ -187,7 +187,6 @@ async function connectToWhatsApp() {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
                     qrCodeImage = '';
-                    // Removido o process.exit(0) para não derrubar o servidor do Render
                 });
             }
         } else if (connection === 'open') {
@@ -282,13 +281,10 @@ async function gerarTextoListaSemanal() {
     
     const gameDayNum = pelada.gameDay !== undefined ? pelada.gameDay : 3;
     const dataQuarta = obterProximaDataPorDia(gameDayNum);
-    const diasDaSemana = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
-    const nomeDia = diasDaSemana[gameDayNum];
-
     const mensalistas = await getMensalistasDoFirebase();
     const isVolley = String(pelada.sport || "futebol") === "volei";
 
-    let texto = `*${pelada.name} - ${dataQuarta}`;
+    let texto = `*${pelada.name || "Pelada"} - ${dataQuarta}`;
     if (pelada.time) texto += ` - ${pelada.time}`;
     texto += `*\n`;
     
@@ -335,7 +331,7 @@ async function gerarTextoListaSemanal() {
         
         texto += `\nLinha\n\n`;
         const linha = mensalistas.filter(p => !p.isSpecial);
-        const numLinha = max > 3 ? max - 3 : 15;
+        const numLinha = max - numGoleiros > 0 ? max - numGoleiros : 15;
         let countLinha = 1;
         
         for (let i = 0; i < linha.length; i++) {
@@ -371,7 +367,8 @@ async function gerarTextoListaRenovacao() {
         }
     } else {
         const linha = mensalistas.filter(p => !p.isSpecial);
-        const numLinha = max > 3 ? max - 3 : 15;
+        const numGoleiros = 3;
+        const numLinha = max - numGoleiros > 0 ? max - numGoleiros : 15;
         
         for (let i = 0; i < numLinha; i++) {
              if (linha[i]) { texto += `${i + 1}- *${linha[i].name}*\n`; } 
@@ -497,7 +494,6 @@ app.get('/reset', async (req, res) => {
                 <p>Aguarde uns 15 segundos e <a href="/qrcode" style="color:blue;">clique aqui para ver o novo QR Code</a>.</p>
             </div>
         `);
-        // Removemos process.exit(0) para não derrubar o servidor
     } catch (error) {
         res.send('<h2 style="color: red;">Erro ao apagar banco de dados.</h2>' + error.message);
     }

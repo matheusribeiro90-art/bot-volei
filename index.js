@@ -43,7 +43,7 @@ try {
 }
 
 // =========================================================================
-// BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO)
+// BANCO DE DADOS POSTGRESQL (PERSISTÊNCIA DE SESSÃO NEON)
 // =========================================================================
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -128,7 +128,7 @@ async function usePostgresAuthState() {
 }
 
 // =========================================================================
-// CONEXÃO WHATSAPP E INTEGRAÇÃO FIREBASE
+// CONEXÃO WHATSAPP E MODO FANTASMA
 // =========================================================================
 
 const GRUPO_JID = '120363430234145988@g.us'; 
@@ -152,7 +152,7 @@ async function connectToWhatsApp() {
         auth: state,
         printQRInTerminal: false,
         syncFullHistory: false, 
-        markOnlineOnConnect: false,
+        markOnlineOnConnect: false, // CRÍTICO: Não emitir 'available' na inicialização
         browser: Browsers.macOS('Desktop'),
         fireInitQueries: false,
         generateHighQualityLinkPreview: false,
@@ -203,6 +203,10 @@ async function connectToWhatsApp() {
     });
 }
 
+// =========================================================================
+// FIREBASE GETTERS E CALCULADORES DE DATA
+// =========================================================================
+
 async function getPeladaDoFirebase() {
     if (!db) return null;
     try {
@@ -225,7 +229,6 @@ async function getMensalistasDoFirebase() {
         
         snapshot.forEach(doc => {
             const jogador = doc.data();
-            
             const dbPeladaId = String(jogador.peladaId).trim();
             const targetPeladaId = String(PELADA_ID).trim();
             const isDoGrupo = dbPeladaId === targetPeladaId;
@@ -278,41 +281,39 @@ async function gerarTextoListaSemanal() {
     if (!pelada) return 'Erro ao obter dados da pelada';
     
     const gameDayNum = pelada.gameDay !== undefined ? pelada.gameDay : 3;
-    const dataJogo = obterProximaDataPorDia(gameDayNum);
+    const dataQuarta = obterProximaDataPorDia(gameDayNum);
     const diasDaSemana = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
     const nomeDia = diasDaSemana[gameDayNum];
 
     const mensalistas = await getMensalistasDoFirebase();
     const isVolley = String(pelada.sport || "futebol") === "volei";
 
-    let texto = `*Pelada ${nomeDia.toLowerCase()} ${dataJogo} ${pelada.time || ""}*\n`;
+    let texto = `*Pelada ${nomeDia.toLowerCase()} ${dataQuarta} ${pelada.time || ""}*\n`;
     
     if (pelada.location || pelada.court) {
-        let locStr = pelada.name || pelada.location || "Bola na Rede";
-        if (pelada.location && pelada.name && pelada.location !== pelada.name) locStr += ` - ${pelada.location}`;
-        if (pelada.court) locStr += ` - Quadra ${pelada.court}`;
-        texto += `*${locStr}*\n\n`;
+        let locStr = pelada.location || "";
+        if (pelada.court) locStr += locStr ? ` - Quadra ${pelada.court}` : `Quadra ${pelada.court}`;
+        if (locStr) texto += `*${locStr}*\n\n`;
+        else texto += `\n`;
     } else {
         texto += `\n`;
     }
 
-    texto += `Valor:\n${pelada.monthlyFee || 0},00 (mensal)\n`;
-    const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "avulso", fee: 25}];
+    texto += `Valores:\n`;
+    texto += `Mensalidade: R$ ${pelada.monthlyFee || 0},00\n`;
+    const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "Avulso", fee: 25}];
     if (plans && plans.length > 0) {
        plans.forEach(plan => { 
            if (plan.name !== "Avulso" || plan.fee > 0) { 
-               texto += `${plan.fee},00 (${plan.name.toLowerCase()})\n`; 
+               texto += `${plan.name}: R$ ${plan.fee},00\n`; 
            } 
        });
     }
 
     texto += `\n*- Pagar até a segunda pelada do mês.*\n\n`;
 
-    if (pelada.paymentMethod) { 
-        texto += `Pix: ${pelada.paymentMethod}\n\n`; 
-    } else { 
-        texto += `Pix: XXX.XXX.XXX.-XX\n\n`; 
-    }
+    if (pelada.paymentMethod) { texto += `Pix: ${pelada.paymentMethod}\n\n`; } 
+    else { texto += `Pix: XXX.XXX.XXX.-XX\n\n`; }
 
     const max = pelada.maxPlayers ? Number(pelada.maxPlayers) : 18; 
 
@@ -332,7 +333,7 @@ async function gerarTextoListaSemanal() {
         
         texto += `\nLinha\n\n`;
         const linha = mensalistas.filter(p => !p.isSpecial);
-        const numLinha = max;
+        const numLinha = max > 3 ? max - 3 : 15;
         let countLinha = 1;
         
         for (let i = 0; i < linha.length; i++) {
@@ -367,25 +368,12 @@ async function gerarTextoListaRenovacao() {
             else { texto += `${i + 1}. \n`; }
         }
     } else {
-        texto += `Goleiros \n`;
-        const goleiros = mensalistas.filter(p => p.isSpecial);
-        const numGoleiros = 3;
-        for (let i = 0; i < numGoleiros; i++) {
-             if (goleiros[i]) { texto += `${i + 1}- *${goleiros[i].name}*\n`; } 
-             else { texto += `${i + 1}- \n`; }
-        }
-        
-        texto += `\nLinha\n\n`;
         const linha = mensalistas.filter(p => !p.isSpecial);
-        const numLinha = max;
-        let countLinha = 1;
+        const numLinha = max > 3 ? max - 3 : 15;
         
-        for (let i = 0; i < linha.length; i++) {
-             texto += `${countLinha}- *${linha[i].name}*\n`;
-             countLinha++;
-        }
-        for (let i = countLinha; i <= numLinha; i++) {
-             texto += `${i}- \n`;
+        for (let i = 0; i < numLinha; i++) {
+             if (linha[i]) { texto += `${i + 1}- *${linha[i].name}*\n`; } 
+             else { texto += `${i + 1}- \n`; }
         }
     }
 

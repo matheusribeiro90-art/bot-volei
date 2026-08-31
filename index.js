@@ -19,7 +19,7 @@ let isGeneratingQR = false;
 // =========================================================================
 // INICIALIZAÇÃO FIREBASE ADMIN
 // =========================================================================
-const PELADA_ID = '1777572541567'; 
+const PELADA_ID = '1777572541567'; // O ID do seu grupo principal
 const APP_ID = 'meu-pelada-manager';
 
 const firebaseBase64 = process.env.FIREBASE_CREDENTIALS_BASE64;
@@ -44,7 +44,7 @@ try {
 }
 
 // =========================================================================
-// BANCO DE DADOS POSTGRESQL (NEON DB - PERSISTÊNCIA DE SESSÃO)
+// BANCO DE DADOS (PERSISTÊNCIA DE SESSÃO)
 // =========================================================================
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -144,7 +144,7 @@ async function dispararMensagemOnDemand(texto) {
             syncFullHistory: false,
             markOnlineOnConnect: false, // Fica invisível
             generateHighQualityLinkPreview: false,
-            browser: Browsers.macOS('Desktop')
+            browser: Browsers.macOS('Desktop'),
         });
 
         socket.ev.on('creds.update', saveCreds);
@@ -153,15 +153,15 @@ async function dispararMensagemOnDemand(texto) {
             console.log("⏳ Timeout: Demorou muito para conectar. Abortando...");
             if(socket.ws) socket.ws.close();
             resolve(false);
-        }, 20000);
+        }, 25000);
 
         socket.ev.on('connection.update', async (update) => {
             const { connection, qr } = update;
 
             if (qr) {
-                console.log("🚨 Sessão inexistente! O admin precisa ler o QR Code no Painel.");
+                console.log("🚨 Sessão inexistente! Não posso enviar a mensagem. O admin precisa ler o QR Code.");
                 clearTimeout(timeout);
-                if(socket.ws) socket.ws.close();
+                if(socket.ws) socket.ws.close(); 
                 resolve(false);
             }
 
@@ -175,7 +175,7 @@ async function dispararMensagemOnDemand(texto) {
                     console.error("❌ Falha no envio:", e.message);
                 }
                 
-                // MÁGICA: Após 2 segundos do envio, fechamos a conexão. As notificações ficam a salvo!
+                // Assassina a conexão após 2 segundos para liberar o celular
                 setTimeout(() => {
                     console.log("💤 Missão cumprida. Desligando a conexão do WhatsApp Web...");
                     if(socket.ws) socket.ws.close();
@@ -187,7 +187,7 @@ async function dispararMensagemOnDemand(texto) {
 }
 
 // =========================================================================
-// ROTINA DE LEITURA DO QR CODE (PAINEL)
+// ROTINA DE LEITURA DO QR CODE (SÓ RODA NO PAINEL)
 // =========================================================================
 async function iniciarPareamentoQRCode() {
     if (isGeneratingQR) return; 
@@ -201,7 +201,7 @@ async function iniciarPareamentoQRCode() {
         auth: state,
         printQRInTerminal: false,
         syncFullHistory: false,
-        browser: Browsers.macOS('Desktop')
+        browser: Browsers.macOS('Desktop'),
     });
 
     socket.ev.on('creds.update', saveCreds);
@@ -219,7 +219,7 @@ async function iniciarPareamentoQRCode() {
             console.log("🎉 Pareamento concluído! O Banco de Dados já tem a sua sessão.");
             qrCodeImage = '';
             
-            // Depois de ler o código, damos 60 segundos para ele salvar bem, depois mata.
+            // Depois de ler o código, aguardamos 60 segundos para ele sincronizar e matamos a conexão!
             setTimeout(() => {
                 console.log("💤 Desligando conexão de pareamento. Pronto para Modo Fantasma.");
                 isGeneratingQR = false;
@@ -229,26 +229,37 @@ async function iniciarPareamentoQRCode() {
 
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
-            isGeneratingQR = false;
-            console.log("🛑 Conexão de pareamento fechada. Código:", statusCode);
+            const shouldReconnect = (statusCode !== DisconnectReason.loggedOut);
             
-            // Se o WhatsApp der o erro 515, é o próprio sistema exigindo uma reconexão para validar as chaves.
-            if (statusCode === 515 || statusCode === DisconnectReason.restartRequired) {
-                console.log("🔄 WhatsApp exigiu reconexão (Erro 515). Reiniciando o pareamento em 2s...");
+            if (shouldReconnect) {
+                console.log(`⚠️ Conexão fechada. Código: ${statusCode}. Reconectar? ${shouldReconnect}`);
+                console.log('🔄 Reiniciando a conexão em 2 segundos para completar o pareamento...');
+                isGeneratingQR = false;
                 setTimeout(iniciarPareamentoQRCode, 2000);
+            } else {
+                isGeneratingQR = false;
+                console.log("🛑 Conexão de pareamento fechada.");
             }
         }
     });
 }
 
 // =========================================================================
-// FUNÇÕES DO FIREBASE (LISTAS) E CÁLCULOS DE DATA
+// FUNÇÕES DO FIREBASE (DADOS DINÂMICOS DA PELADA)
 // =========================================================================
-async function getMensalistasDoFirebase() {
-    if (!db) {
-        console.error('❌ Firebase não está configurado.');
-        return [];
+async function getPeladaDoFirebase() {
+    if (!db) return null;
+    try {
+        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/peladas`).doc(PELADA_ID).get();
+        if (snapshot.exists) return snapshot.data();
+    } catch (e) {
+        console.error("Erro ao buscar dados da pelada:", e);
     }
+    return null;
+}
+
+async function getMensalistasDoFirebase() {
+    if (!db) return [];
     try {
         const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`).get();
         const mensalistas = [];
@@ -260,76 +271,136 @@ async function getMensalistasDoFirebase() {
             const isMensalista = String(jogador.type || '').trim().toLowerCase() === 'mensalista';
 
             if (dbPeladaId === targetPeladaId && isMensalista && jogador.name) {
-                mensalistas.push(jogador.name.trim());
+                mensalistas.push({
+                    name: jogador.name.trim(),
+                    isSpecial: jogador.isSpecial || false
+                });
             }
         });
         
-        return mensalistas.sort((a, b) => a.localeCompare(b));
+        // Retorna a lista de objetos ordenados alfabeticamente
+        return mensalistas.sort((a, b) => a.name.localeCompare(b.name));
     } catch (error) {
         console.error('❌ Erro no Firebase:', error);
         return [];
     }
 }
 
-function obterProximaQuarta() {
+function obterProximaDataPorDia(gameDayNum) {
     const hoje = new Date();
-    let diasAteQuarta = 3 - hoje.getDay();
-    if (diasAteQuarta <= 0) diasAteQuarta += 7;
-    const proximaQuarta = new Date(hoje);
-    proximaQuarta.setDate(hoje.getDate() + diasAteQuarta);
-    return `${String(proximaQuarta.getDate()).padStart(2, '0')}/${String(proximaQuarta.getMonth() + 1).padStart(2, '0')}`;
+    let diasAteJogo = gameDayNum - hoje.getDay();
+    if (diasAteJogo <= 0) diasAteJogo += 7;
+    
+    const proximoJogo = new Date(hoje);
+    proximoJogo.setDate(hoje.getDate() + diasAteJogo);
+    
+    const dia = String(proximoJogo.getDate()).padStart(2, '0');
+    const mes = String(proximoJogo.getMonth() + 1).padStart(2, '0');
+    return `${dia}/${mes}`;
 }
 
-function obterNomeMesRenovacao() {
+function obterNomeMesProximoJogo(gameDayNum) {
     const meses = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
     const hoje = new Date();
-    let diasAteQuarta = 3 - hoje.getDay();
-    if (diasAteQuarta <= 0) {
-        diasAteQuarta += 7;
-    }
-    const proximaQuarta = new Date(hoje);
-    proximaQuarta.setDate(hoje.getDate() + diasAteQuarta);
+    let diasAteJogo = gameDayNum - hoje.getDay();
+    if (diasAteJogo <= 0) diasAteJogo += 7;
     
-    return meses[proximaQuarta.getMonth()];
+    const proximoJogo = new Date(hoje);
+    proximoJogo.setDate(hoje.getDate() + diasAteJogo);
+    
+    return meses[proximoJogo.getMonth()];
 }
 
+// =========================================================================
+// GERAÇÃO DE TEXTO INTELIGENTE (FUTEBOL VS VÔLEI)
+// =========================================================================
 async function gerarTextoListaSemanal() {
-    const dataQuarta = obterProximaQuarta();
-    const mensalistas = await getMensalistasDoFirebase();
-
-    // Começa a montar a variável "texto"
-    let texto = `Voleizinho quarta (${dataQuarta})\n*Quadra 7 (20h às 23h)*\n\nMensal: R$67\nAvulso 2h: R$20\nAvulso 3h: R$25\n\nPIX: 107.917.826-03\n\n*• - Pagar ate a segunda pelada do mês*\n\n`;
+    const pelada = await getPeladaDoFirebase();
+    if (!pelada) return 'Erro ao obter dados do grupo.';
     
-    const totalVagas = 18;
-    for (let i = 0; i < totalVagas; i++) {
-        if (mensalistas[i]) {
-            texto += `${i + 1}. *${mensalistas[i]}*\n`;
-        } else {
-            texto += `${i + 1}. \n`;
+    const gameDayNum = pelada.gameDay !== undefined ? pelada.gameDay : 3;
+    const dataJogo = obterProximaDataPorDia(gameDayNum);
+    const diasDaSemana = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+    const nomeDia = diasDaSemana[gameDayNum];
+
+    const mensalistas = await getMensalistasDoFirebase();
+    const isVolley = String(pelada.sport || "futebol") === "volei";
+
+    let texto = `*Pelada ${nomeDia.toLowerCase()} ${dataJogo} ${pelada.time || ""}*\n`;
+    
+    if (pelada.location || pelada.court) {
+        let locStr = pelada.name || pelada.location || "Arena";
+        if (pelada.location && pelada.name) locStr += ` - ${pelada.location}`;
+        if (pelada.court) locStr += ` - Quadra ${pelada.court}`;
+        texto += `*${locStr}*\n\n`;
+    } else {
+        texto += `\n`;
+    }
+
+    texto += `Valor:\n${pelada.monthlyFee || 0},00 (mensal)\n`;
+    const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "avulso", fee: 25}];
+    if (plans && plans.length > 0) {
+       plans.forEach(plan => { if (plan.name !== "Avulso" || plan.fee > 0) { texto += `${plan.fee},00 (${plan.name.toLowerCase()})\n`; } });
+    }
+
+    texto += `\n*- Pagar até a segunda pelada do mês.*\n\n`;
+
+    if (pelada.paymentMethod) { texto += `Pix: ${pelada.paymentMethod}\n\n`; } 
+    else { texto += `Pix: XXX.XXX.XXX.-XX\n\n`; }
+
+    const max = pelada.maxPlayers ? Number(pelada.maxPlayers) : 18; 
+
+    if (isVolley) {
+        for (let i = 0; i < max; i++) {
+            if (mensalistas[i]) { texto += `${i + 1}. *${mensalistas[i].name}*\n`; } 
+            else { texto += `${i + 1}. \n`; }
+        }
+    } else {
+        // Formato Futebol
+        texto += `Goleiros \n`;
+        const goleiros = mensalistas.filter(p => p.isSpecial);
+        const numGoleiros = 3;
+        for (let i = 0; i < numGoleiros; i++) {
+             if (goleiros[i]) { texto += `${i + 1}- *${goleiros[i].name}*\n`; } 
+             else { texto += `${i + 1}- \n`; }
+        }
+        
+        texto += `\nLinha\n\n`;
+        const linha = mensalistas.filter(p => !p.isSpecial);
+        const numLinha = max - numGoleiros > 0 ? max - numGoleiros : 15;
+        let countLinha = 1;
+        
+        for (let i = 0; i < linha.length; i++) {
+             texto += `${countLinha}- *${linha[i].name}*\n`;
+             countLinha++;
+        }
+        for (let i = countLinha; i <= numLinha; i++) {
+             texto += `${i}- \n`;
         }
     }
-    
-    texto += `\n----------------------\nLista de espera\n1. \n2. \n3. \n4. \n`;
+
+    texto += `\nEspera \n1- \n2- \n3- \n4- \n5- \n`;
+
     return texto;
 }
 
 async function gerarTextoListaRenovacao() {
-    const nomeMes = obterNomeMesRenovacao();
-    const mensalistas = await getMensalistasDoFirebase();
+    const pelada = await getPeladaDoFirebase();
+    if (!pelada) return 'Erro ao obter dados do grupo.';
 
-    // Começa a montar a variável "texto"
+    const gameDayNum = pelada.gameDay !== undefined ? pelada.gameDay : 3;
+    const nomeMes = obterNomeMesProximoJogo(gameDayNum);
+    const mensalistas = await getMensalistasDoFirebase();
+    
     let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
     
-    const totalVagas = 18;
-    for (let i = 0; i < totalVagas; i++) {
-        if (mensalistas[i]) {
-            texto += `${i + 1}. *${mensalistas[i]}*\n`;
-        } else {
-            texto += `${i + 1}. \n`;
-        }
+    const max = pelada.maxPlayers ? Number(pelada.maxPlayers) : 18; 
+    for (let i = 0; i < max; i++) {
+        if (mensalistas[i]) { texto += `${i + 1}. *${mensalistas[i].name}*\n`; } 
+        else { texto += `${i + 1}. \n`; }
     }
-
-    texto += `\n------------------------\n_____________\nLista de espera pra mensalista \n1. \n2. \n3. \n \nQuem for continuar de um 👍🏻, quem quiser virar coloca o nome e quem for sair so tira o seu nome`;
+    
+    texto += `\n------------------------\n_____________\nLista de espera pra mensalista \n1. \n2. \n3. \n \nQuem for continuar dá um 👍🏻, quem quiser virar coloca o nome e quem for sair tira o nome.`;
     return texto;
 }
 
@@ -393,7 +464,7 @@ app.get('/', (req, res) => {
                     </button>
 
                     <button class="btn-qr" onclick="window.location.href='/qrcode';">
-                        📱 Ler QR Code
+                        📱 Ver / Ler QR Code
                     </button>
 
                     <hr style="margin: 20px 0; border: 0; border-top: 1px solid #eee;">
@@ -416,7 +487,7 @@ app.get('/qrcode', (req, res) => {
         return res.send(`
             <div style="font-family:sans-serif;text-align:center;padding:50px;">
                 <h2>Acordando o WhatsApp...</h2>
-                <p>Aguarde 5 segundos e clique em atualizar.</p>
+                <p>Aguarde uns 5 a 10 segundos e clique em atualizar.</p>
                 <button onclick="window.location.reload()" style="padding:10px 20px; font-weight:bold; cursor:pointer;">Atualizar Página</button>
                 <br><br>
                 <a href="/" style="color: blue; text-decoration: underline;">Voltar para o Menu Inicial</a>
@@ -429,7 +500,7 @@ app.get('/qrcode', (req, res) => {
             <body style="display:flex;justify-content:center;align-items:center;height:100vh;background-color:#f0f0f0;flex-direction:column;font-family:sans-serif;">
                 <h2>Escaneie o QR Code no seu WhatsApp:</h2>
                 <img src="${qrCodeImage}" alt="QR Code WhatsApp" style="border: 10px solid white; border-radius: 8px; box-shadow: 0 4px 6px rgba(0,0,0,0.1); width: 300px; height: 300px;"/>
-                <p>Após ler o código, aguarde 60 segundos antes de fechar a página. A conexão ficará silenciosa para não roubar suas notificações.</p>
+                <p>Após ler o código, o sistema pode pedir para reconectar (é normal). Aguarde 60s.</p>
                 <a href="/" style="padding:10px 20px; margin-top: 10px; cursor:pointer; background: #333; color: white; text-decoration: none; border-radius: 8px;">Voltar ao Menu</a>
             </body>
         </html>
@@ -453,25 +524,17 @@ app.get('/reset', async (req, res) => {
 });
 
 app.get('/send-lista', async (req, res) => {
-    try {
-        const texto = await gerarTextoListaSemanal();
-        const enviado = await dispararMensagemOnDemand(texto);
-        if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
-        return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
-    } catch (e) {
-        return res.status(500).json({ status: 'Erro', mensagem: e.message });
-    }
+    const texto = await gerarTextoListaSemanal();
+    const enviado = await dispararMensagemOnDemand(texto);
+    if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
 app.get('/send-renovacao', async (req, res) => {
-    try {
-        const texto = await gerarTextoListaRenovacao();
-        const enviado = await dispararMensagemOnDemand(texto);
-        if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
-        return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
-    } catch (e) {
-        return res.status(500).json({ status: 'Erro', mensagem: e.message });
-    }
+    const texto = await gerarTextoListaRenovacao();
+    const enviado = await dispararMensagemOnDemand(texto);
+    if (enviado) return res.status(200).json({ status: 'Sucesso', mensagem: 'Enviado' });
+    return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
 app.post('/send-custom', async (req, res) => {
@@ -482,10 +545,7 @@ app.post('/send-custom', async (req, res) => {
     return res.status(500).json({ status: 'Erro', mensagem: 'Falha no envio' });
 });
 
-// =========================================================================
-// INICIALIZAÇÃO
-// =========================================================================
 app.listen(PORT, () => {
     console.log(`🚀 Servidor Express rodando na porta ${PORT}`);
-    console.log(`💤 O WhatsApp está dormindo em Modo Fantasma para poupar suas notificações.`);
+    console.log(`💤 O WhatsApp está dormindo para poupar suas notificações.`);
 });

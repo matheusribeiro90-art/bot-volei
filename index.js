@@ -187,7 +187,7 @@ async function connectToWhatsApp() {
                 console.log('🚨 Sessão desconectada do celular! Limpando banco de dados para gerar novo QR Code...');
                 pool.query('DELETE FROM whatsapp_auth;').then(() => {
                     qrCodeImage = '';
-                    setTimeout(() => process.exit(0), 1500); 
+                    // Removido o process.exit(0) para não derrubar o servidor do Render
                 });
             }
         } else if (connection === 'open') {
@@ -288,7 +288,9 @@ async function gerarTextoListaSemanal() {
     const mensalistas = await getMensalistasDoFirebase();
     const isVolley = String(pelada.sport || "futebol") === "volei";
 
-    let texto = `*Pelada ${nomeDia.toLowerCase()} ${dataQuarta} ${pelada.time || ""}*\n`;
+    let texto = `*${pelada.name} - ${dataQuarta}`;
+    if (pelada.time) texto += ` - ${pelada.time}`;
+    texto += `*\n`;
     
     if (pelada.location || pelada.court) {
         let locStr = pelada.location || "";
@@ -491,11 +493,11 @@ app.get('/reset', async (req, res) => {
         res.send(`
             <div style="font-family:sans-serif;text-align:center;padding:50px;">
                 <h2 style="color: green;">Sessão apagada com sucesso! 🧹</h2>
-                <p>O servidor vai reiniciar sozinho nos próximos segundos.</p>
+                <p>O servidor vai limpar a conexão e gerar o QR Code nos próximos segundos.</p>
                 <p>Aguarde uns 15 segundos e <a href="/qrcode" style="color:blue;">clique aqui para ver o novo QR Code</a>.</p>
             </div>
         `);
-        setTimeout(() => process.exit(0), 1000);
+        // Removemos process.exit(0) para não derrubar o servidor
     } catch (error) {
         res.send('<h2 style="color: red;">Erro ao apagar banco de dados.</h2>' + error.message);
     }
@@ -527,6 +529,6 @@ app.post('/send-custom', async (req, res) => {
 // INICIALIZAÇÃO
 // =========================================================================
 app.listen(PORT, () => {
-    console.log(`Servidor rodando na porta ${PORT}`);
+    console.log(`🚀 Servidor rodando na porta ${PORT}`);
     connectToWhatsApp();
 });

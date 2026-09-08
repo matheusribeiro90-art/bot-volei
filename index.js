@@ -317,12 +317,15 @@ async function gerarTextoListaSemanal() {
         texto += `\n`;
     }
 
-    texto += `Valores:\n${pelada.monthlyFee || 0},00 (mensal)\n`;
-    const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "Avulso", fee: 25}];
+    // ========================================================
+    // CORREÇÃO: FORMATO EXATO DOS VALORES (R$ 50,00 e R$ 20,00)
+    // ========================================================
+    texto += `Valores:\nMensalidade: R$ ${pelada.monthlyFee || 0},00\n`;
+    const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "Avulso", fee: 20}];
     if (plans && plans.length > 0) {
        plans.forEach(plan => { 
            if (plan.name !== "Avulso" || plan.fee > 0) { 
-               texto += `${plan.fee},00 (${plan.name.toLowerCase()})\n`; 
+               texto += `${plan.name}: R$ ${plan.fee},00\n`; 
            } 
        });
     }

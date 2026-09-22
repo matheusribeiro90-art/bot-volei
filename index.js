@@ -133,12 +133,16 @@ async function usePostgresAuthState() {
 
 const GRUPO_JID = '120363430234145988@g.us'; 
 let sock = null;
+let connectionPromise = null; // <-- CORREÇÃO: Trava de promessa para evitar corrida!
 
 async function ensureConnection() {
     // Se já estiver conectado, reaproveita a conexão
     if (sock) return true;
+    
+    // CORREÇÃO: Se já existir uma conexão sendo criada, aguarda ela terminar em vez de abrir outra
+    if (connectionPromise) return connectionPromise;
 
-    return new Promise(async (resolve) => {
+    connectionPromise = new Promise(async (resolve) => {
         console.log('🔄 Iniciando conexão com o WhatsApp...');
         const { state, saveCreds } = await usePostgresAuthState();
 
@@ -168,6 +172,7 @@ async function ensureConnection() {
                 // O código 1000 ou undefined significa que nós fechamos intencionalmente.
                 const isIntentional = (statusCode === undefined || statusCode === 1000);
                 sock = null;
+                connectionPromise = null; // CORREÇÃO: Libera a trava
                 
                 if (statusCode === DisconnectReason.loggedOut) {
                     console.log('🚨 Sessão desconectada do celular! Apagando banco de dados...');
@@ -185,6 +190,7 @@ async function ensureConnection() {
             } else if (connection === 'open') {
                 console.log('✅ WhatsApp conectado com sucesso via Banco de Dados!');
                 qrCodeImage = '';
+                connectionPromise = null; // CORREÇÃO: Libera a trava
                 
                 // Força o status de "Invisível"
                 sock.sendPresenceUpdate('unavailable');
@@ -203,6 +209,8 @@ async function ensureConnection() {
             }
         });
     });
+
+    return connectionPromise;
 }
 
 async function enviarMensagem(texto) {
@@ -317,9 +325,6 @@ async function gerarTextoListaSemanal() {
         texto += `\n`;
     }
 
-    // ========================================================
-    // CORREÇÃO: FORMATO EXATO DOS VALORES (R$ 50,00 e R$ 20,00)
-    // ========================================================
     texto += `Valores:\nMensalidade: R$ ${pelada.monthlyFee || 0},00\n`;
     const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "Avulso", fee: 20}];
     if (plans && plans.length > 0) {

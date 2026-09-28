@@ -15,12 +15,9 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 
-// Chave de segurança para o App React conversar com o Bot (Coloque no seu .env do Render)
+// Chave de segurança
 const API_KEY = process.env.BOT_API_KEY || 'gestor-pelada-secreto-123';
 
-// =========================================================================
-// MIDDLEWARE DE SEGURANÇA
-// =========================================================================
 function requireApiKey(req, res, next) {
     const key = req.headers['x-api-key'] || req.body.apiKey || req.query.apiKey;
     if (key !== API_KEY) {
@@ -30,19 +27,16 @@ function requireApiKey(req, res, next) {
 }
 
 // =========================================================================
-// INICIALIZAÇÃO FIREBASE ADMIN (Para ler todas as peladas do banco)
+// INICIALIZAÇÃO FIREBASE ADMIN
 // =========================================================================
 const APP_ID = 'meu-pelada-manager';
 const firebaseBase64 = process.env.FIREBASE_CREDENTIALS_BASE64;
 let db;
 
 try {
-    if (!firebaseBase64) {
-        console.error("⚠️ Variável FIREBASE_CREDENTIALS_BASE64 não encontrada!");
-    } else {
+    if (firebaseBase64) {
         const decodedKey = Buffer.from(firebaseBase64, 'base64').toString('utf-8');
         const serviceAccount = JSON.parse(decodedKey);
-
         const fbApp = initializeApp({ credential: cert(serviceAccount) });
         db = getFirestore(fbApp);
         console.log("✅ Firebase Admin conectado com sucesso!");
@@ -52,7 +46,7 @@ try {
 }
 
 // =========================================================================
-// BANCO DE DADOS NEON (POSTGRESQL) - MULTI-SESSÃO
+// BANCO DE DADOS NEON (POSTGRESQL) - PROTEÇÃO CONTRA SOBRECARGA
 // =========================================================================
 const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
@@ -68,7 +62,6 @@ async function initDB() {
     `);
 }
 
-// A mágica: passamos o peladaId para que as chaves fiquem salvas como "123_creds", "456_creds"
 async function usePostgresAuthState(peladaId) {
     await initDB();
 
@@ -120,19 +113,19 @@ async function usePostgresAuthState(peladaId) {
                     return data;
                 },
                 set: async (data) => {
-                    const tasks = [];
+                    // CORREÇÃO: Usando loop sequencial no lugar de Promise.all
+                    // Impede que o banco Neon limite as conexões e derrube a sessão do WhatsApp
                     for (const category in data) {
                         for (const id in data[category]) {
                             const value = data[category][id];
                             const key = `${category}-${id}`;
                             if (value) {
-                                tasks.push(writeData(value, key));
+                                await writeData(value, key);
                             } else {
-                                tasks.push(removeData(key));
+                                await removeData(key);
                             }
                         }
                     }
-                    await Promise.all(tasks);
                 }
             }
         },
@@ -141,189 +134,115 @@ async function usePostgresAuthState(peladaId) {
 }
 
 // =========================================================================
-// GERENCIADOR DE MÚLTIPLAS CONEXÕES (MULTI-TENANT)
+// GERENCIADOR DE MÚLTIPLAS CONEXÕES E QR CODES
 // =========================================================================
-
-// Dicionários para guardar a memória do servidor
-const activeSockets = new Map();       // Guarda as instâncias do Baileys
-const connectionLocks = new Map();     // Guarda a trava de promessa pra evitar duplo-login
-const currentQrCodes = new Map();      // Guarda o QR Code atual gerado em Base64
+const activeSockets = new Map();
+const connectionLocks = new Map();
+const currentQrCodes = new Map();
 
 async function ensureConnection(peladaId) {
-    if (!peladaId) return null;
+    if (!peladaId) return { status: 'error' };
 
-    // 1. Se já tem um socket rodando, devolve ele
+    // 1. Já está conectado?
     if (activeSockets.has(peladaId)) {
         return { status: 'connected', sock: activeSockets.get(peladaId) };
     }
 
-    // 2. Se já existe uma conexão sendo criada, espera ela!
-    if (connectionLocks.has(peladaId)) {
-        return connectionLocks.get(peladaId);
+    // 2. Já gerou um QR Code recente e está esperando leitura?
+    if (currentQrCodes.has(peladaId) && !connectionLocks.has(peladaId)) {
+        return { status: 'qr', qrUrl: currentQrCodes.get(peladaId) };
     }
 
-    // 3. Trava e inicia a criação
-    const connectPromise = new Promise(async (resolve) => {
-        console.log(`🔄 Iniciando conexão para a Pelada: ${peladaId}`);
-        const { state, saveCreds } = await usePostgresAuthState(peladaId);
+    // 3. Se uma conexão já está sendo processada, apenas aguarde
+    if (connectionLocks.has(peladaId)) {
+        await connectionLocks.get(peladaId);
+        if (activeSockets.has(peladaId)) return { status: 'connected', sock: activeSockets.get(peladaId) };
+        if (currentQrCodes.has(peladaId)) return { status: 'qr', qrUrl: currentQrCodes.get(peladaId) };
+        return { status: 'disconnected' };
+    }
 
-        const sock = makeWASocket({
-            auth: state,
-            printQRInTerminal: false,
-            syncFullHistory: false,
-            markOnlineOnConnect: false,
-            browser: ['Gestor Pelada', 'Desktop', '2.0.0'],
-        });
+    // 4. Nenhuma conexão ou QR, vamos iniciar o Baileys!
+    let resolveLock;
+    const lockPromise = new Promise(res => { resolveLock = res; });
+    connectionLocks.set(peladaId, lockPromise);
 
-        sock.ev.on('creds.update', saveCreds);
+    console.log(`🔄 [${peladaId}] Iniciando processo de conexão...`);
+    const { state, saveCreds } = await usePostgresAuthState(peladaId);
 
-        sock.ev.on('connection.update', async (update) => {
-            const { connection, lastDisconnect, qr } = update;
-
-            if (qr) {
-                console.log(`✅ [${peladaId}] QR Code gerado.`);
-                try {
-                    const url = await QRCode.toDataURL(qr);
-                    currentQrCodes.set(peladaId, url);
-                    resolve({ status: 'qr', qrUrl: url, sock });
-                } catch (e) {
-                    resolve({ status: 'error', sock: null });
-                }
-            }
-
-            if (connection === 'close') {
-                const statusCode = lastDisconnect?.error?.output?.statusCode;
-                const isIntentional = (statusCode === undefined || statusCode === 1000);
-                
-                activeSockets.delete(peladaId);
-                connectionLocks.delete(peladaId);
-                currentQrCodes.delete(peladaId);
-                
-                if (statusCode === DisconnectReason.loggedOut) {
-                    console.log(`🚨 [${peladaId}] Desconectado no celular! Limpando banco de dados...`);
-                    await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
-                } else if (!isIntentional) {
-                    console.log(`⚠️ [${peladaId}] Conexão caiu. O bot vai tentar religar no próximo ping.`);
-                } else {
-                    console.log(`💤 [${peladaId}] MODO FANTASMA: Fechado intencionalmente para não roubar notificações.`);
-                }
-                resolve({ status: 'disconnected', sock: null });
-                
-            } else if (connection === 'open') {
-                console.log(`✅ [${peladaId}] Conectado com sucesso!`);
-                currentQrCodes.delete(peladaId);
-                activeSockets.set(peladaId, sock);
-                connectionLocks.delete(peladaId);
-                
-                sock.sendPresenceUpdate('unavailable');
-                resolve({ status: 'connected', sock });
-            }
-        });
+    const sock = makeWASocket({
+        auth: state,
+        printQRInTerminal: false,
+        syncFullHistory: false, // Menos requisições pro banco
+        markOnlineOnConnect: false,
+        browser: ['Gestor Pelada', 'Desktop', '2.0.0'],
     });
 
-    connectionLocks.set(peladaId, connectPromise);
-    return connectPromise;
+    sock.ev.on('creds.update', saveCreds);
+
+    sock.ev.on('connection.update', async (update) => {
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+            console.log(`✅ [${peladaId}] QR Code atualizado.`);
+            try {
+                const url = await QRCode.toDataURL(qr);
+                currentQrCodes.set(peladaId, url);
+                resolveLock(); // Libera a trava para o React pegar o QR
+            } catch (e) {
+                resolveLock();
+            }
+        }
+
+        if (connection === 'close') {
+            const statusCode = lastDisconnect?.error?.output?.statusCode;
+            const isIntentional = (statusCode === undefined || statusCode === 1000);
+            
+            activeSockets.delete(peladaId);
+            currentQrCodes.delete(peladaId);
+            
+            if (statusCode === DisconnectReason.loggedOut) {
+                console.log(`🚨 [${peladaId}] Desconectado no celular! Apagando dados antigos...`);
+                await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
+            } else if (!isIntentional) {
+                console.log(`⚠️ [${peladaId}] Conexão caiu (Código: ${statusCode}). O bot tentará religar no próximo ping.`);
+            } else {
+                console.log(`💤 [${peladaId}] MODO FANTASMA: Desconectado com sucesso para não prender celular.`);
+            }
+            
+            resolveLock(); // Evita que a promessa fique travada pra sempre
+            connectionLocks.delete(peladaId);
+            
+        } else if (connection === 'open') {
+            console.log(`✅ [${peladaId}] Conectado com sucesso no WhatsApp!`);
+            currentQrCodes.delete(peladaId);
+            activeSockets.set(peladaId, sock);
+            
+            sock.sendPresenceUpdate('unavailable');
+            resolveLock();
+            connectionLocks.delete(peladaId);
+        }
+    });
+
+    await lockPromise;
+
+    if (activeSockets.has(peladaId)) return { status: 'connected', sock };
+    if (currentQrCodes.has(peladaId)) return { status: 'qr', qrUrl: currentQrCodes.get(peladaId) };
+    return { status: 'disconnected' };
 }
 
-// Coloca o bot para dormir para poupar memória e não prender as notificações do usuário
 async function sleepConnection(peladaId) {
     setTimeout(() => {
         if (activeSockets.has(peladaId)) {
-            const s = activeSockets.get(peladaId);
-            s.end(undefined);
+            activeSockets.get(peladaId).end(undefined);
             activeSockets.delete(peladaId);
-            console.log(`👻 MODO FANTASMA: Pelada [${peladaId}] dormiu.`);
+            console.log(`👻 MODO FANTASMA: Pelada [${peladaId}] colocada para dormir.`);
         }
-    }, 15000); // Dá 15 segundos para ele terminar de mandar as mensagens
+    }, 15000);
 }
 
 // =========================================================================
-// GERADOR DINÂMICO DE TEXTOS (COM EVENTO/CHURRASCO)
+// ROTAS DA API
 // =========================================================================
-
-async function getPeladaPlayers(peladaId) {
-    if (!db) return [];
-    try {
-        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`).where('peladaId', '==', String(peladaId)).get();
-        return snapshot.docs.map(doc => doc.data());
-    } catch (e) {
-        return [];
-    }
-}
-
-function obterProximaDataPorDia(gameDayNum) {
-    const hoje = new Date();
-    const currentDay = hoje.getDay();
-    let diasAteProximo = gameDayNum - currentDay;
-    if (diasAteProximo <= 0) diasAteProximo += 7;
-    
-    const proximaData = new Date(hoje);
-    proximaData.setDate(hoje.getDate() + diasAteProximo);
-    return `${String(proximaData.getDate()).padStart(2, '0')}/${String(proximaData.getMonth() + 1).padStart(2, '0')}`;
-}
-
-async function gerarTextoListaSemanal(pelada) {
-    const dataJogo = obterProximaDataPorDia(pelada.gameDay !== undefined ? pelada.gameDay : 3);
-    const jogadores = await getPeladaPlayers(pelada.id);
-    const mensalistas = jogadores.filter(p => p.type === 'mensalista').sort((a,b) => a.name.localeCompare(b.name));
-    const isVolley = String(pelada.sport || "futebol") === "volei";
-
-    let texto = `*${pelada.name || "Pelada"} - ${dataJogo}`;
-    if (pelada.time) texto += ` - ${pelada.time}`;
-    texto += `*\n`;
-    
-    if (pelada.location || pelada.court) {
-        let locStr = pelada.location || "";
-        if (pelada.court) locStr += locStr ? ` - Quadra ${pelada.court}` : `Quadra ${pelada.court}`;
-        if (locStr) texto += `*${locStr}*\n\n`;
-        else texto += `\n`;
-    } else { texto += `\n`; }
-
-    texto += `Valores:\nMensalidade: R$ ${pelada.monthlyFee || 0},00\n`;
-    const plans = pelada.avulsoPlans && pelada.avulsoPlans.length > 0 ? pelada.avulsoPlans : [{name: "Avulso", fee: 20}];
-    plans.forEach(plan => { if (plan.name !== "Avulso" || plan.fee > 0) texto += `${plan.name}: R$ ${plan.fee},00\n`; });
-
-    texto += `\n*- Pagar até a segunda pelada do mês.*\n\n`;
-    texto += `Pix: ${pelada.paymentMethod || 'XXX.XXX.XXX.-XX'}\n\n`;
-
-    const max = pelada.maxPlayers ? Number(pelada.maxPlayers) : 18; 
-
-    if (isVolley) {
-        for (let i = 0; i < max; i++) {
-            texto += `${i + 1}. ${mensalistas[i] ? `*${mensalistas[i].name}*` : ''}\n`;
-        }
-    } else {
-        texto += `Goleiros \n`;
-        const goleiros = mensalistas.filter(p => p.isSpecial);
-        for (let i = 0; i < 3; i++) { texto += `${i + 1}- ${goleiros[i] ? `*${goleiros[i].name}*` : ''}\n`; }
-        
-        texto += `\nLinha\n\n`;
-        const linha = mensalistas.filter(p => !p.isSpecial);
-        const numLinha = max > 3 ? max - 3 : 15;
-        let countLinha = 1;
-        
-        for (let i = 0; i < linha.length; i++) { texto += `${countLinha}- *${linha[i].name}*\n`; countLinha++; }
-        for (let i = countLinha; i <= numLinha; i++) { texto += `${i}- \n`; }
-    }
-    texto += `\nEspera \n1- \n2- \n3- \n`;
-
-    // VERIFICADOR DE EVENTO EXTRA / CHURRASCO
-    if (pelada.event && pelada.event.isActive) {
-        texto += `\n--------------------------------------\n`;
-        texto += `🍻 *EVENTO: ${pelada.event.name || 'Churrasco'}*\n`;
-        if (pelada.event.date) texto += `📅 Data: ${pelada.event.date}\n`;
-        texto += `💰 Valores: Mensalista R$ ${pelada.event.feeMen || 0} | Avulso R$ ${pelada.event.feeAv || 0}\n\n`;
-        texto += `_Coloque seu nome abaixo se for participar:_\n1.\n2.\n3.\n4.\n5.\n`;
-    }
-
-    return texto;
-}
-
-// =========================================================================
-// ROTAS DA API (CONSUMIDAS PELO SEU APP REACT)
-// =========================================================================
-
-// Rota para iniciar/checar a conexão e pegar o QR Code
 app.post('/api/bot/connect/:peladaId', requireApiKey, async (req, res) => {
     const { peladaId } = req.params;
     const result = await ensureConnection(peladaId);
@@ -332,13 +251,12 @@ app.post('/api/bot/connect/:peladaId', requireApiKey, async (req, res) => {
         res.json({ status: 'qr', qrUrl: result.qrUrl });
     } else if (result.status === 'connected') {
         res.json({ status: 'connected' });
-        sleepConnection(peladaId); // Bota pra dormir se só foi pra checar
+        sleepConnection(peladaId);
     } else {
         res.status(500).json({ status: 'error', mensagem: 'Falha ao gerar QR Code' });
     }
 });
 
-// Rota para listar os grupos que aquele WhatsApp tem acesso
 app.get('/api/bot/groups/:peladaId', requireApiKey, async (req, res) => {
     const { peladaId } = req.params;
     const result = await ensureConnection(peladaId);
@@ -348,13 +266,8 @@ app.get('/api/bot/groups/:peladaId', requireApiKey, async (req, res) => {
     }
 
     try {
-        // Busca a lista de grupos no WhatsApp
         const groups = await result.sock.groupFetchAllParticipating();
-        const listaGrupos = Object.values(groups).map(g => ({
-            id: g.id,
-            name: g.subject
-        }));
-        
+        const listaGrupos = Object.values(groups).map(g => ({ id: g.id, name: g.subject }));
         sleepConnection(peladaId);
         res.json({ groups: listaGrupos });
     } catch (e) {
@@ -362,83 +275,33 @@ app.get('/api/bot/groups/:peladaId', requireApiKey, async (req, res) => {
     }
 });
 
-// Deslogar força a exclusão do banco de dados (Reset)
 app.post('/api/bot/disconnect/:peladaId', requireApiKey, async (req, res) => {
     const { peladaId } = req.params;
-    
     if (activeSockets.has(peladaId)) {
         activeSockets.get(peladaId).end(undefined);
         activeSockets.delete(peladaId);
     }
-    
     await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
-    res.json({ status: 'success', mensagem: 'Sessão apagada.' });
+    res.json({ status: 'success' });
 });
 
-// Disparo Manual pelo Aplicativo
 app.post('/api/bot/send/:peladaId', requireApiKey, async (req, res) => {
     const { peladaId } = req.params;
-    const { text, groupId } = req.body; // App manda o texto e o JID do grupo
+    const { text, groupId } = req.body;
     
-    if (!text || !groupId) return res.status(400).json({ erro: 'Texto ou ID do Grupo ausente.' });
+    if (!text || !groupId) return res.status(400).json({ erro: 'Faltam dados.' });
 
     const result = await ensureConnection(peladaId);
     if (result.status !== 'connected' || !result.sock) {
-        return res.status(400).json({ erro: 'WhatsApp não está logado no servidor.' });
+        return res.status(400).json({ erro: 'WhatsApp não está logado.' });
     }
 
     try {
         await result.sock.sendMessage(groupId, { text });
         sleepConnection(peladaId);
-        res.json({ status: 'success', mensagem: 'Mensagem enviada com sucesso!' });
+        res.json({ status: 'success' });
     } catch (e) {
-        res.status(500).json({ erro: 'Falha ao enviar mensagem pelo WhatsApp.' });
-    }
-});
-
-// =========================================================================
-// AGENDAMENTOS AUTOMÁTICOS (CRON) - AVALIA O BANCO INTEIRO
-// =========================================================================
-
-// Função auxiliar: Se o jogo é Quarta (3), quero mandar na Segunda (1).
-function getDiaDeEnvio(gameDay) {
-    let sendDay = gameDay - 2;
-    if (sendDay < 0) sendDay += 7;
-    return sendDay;
-}
-
-// Roda TODOS OS DIAS às 12:00
-cron.schedule('0 12 * * *', async () => {
-    if (!db) return;
-    const hoje = new Date();
-    const diaAtual = hoje.getDay(); // 0 a 6
-    
-    console.log(`⏰ CRON DIÁRIO [12:00] - Varrendo banco de dados para enviar listas semanais...`);
-
-    const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/peladas`).get();
-    
-    for (const doc of snapshot.docs) {
-        const pelada = doc.data();
-        
-        // Só manda se a pessoa configurou um Grupo no App
-        if (!pelada.whatsappJid) continue;
-        
-        const gameDay = pelada.gameDay !== undefined ? pelada.gameDay : 3;
-        const diaDeEnvio = getDiaDeEnvio(gameDay);
-        
-        if (diaAtual === diaDeEnvio) {
-            console.log(`-> Disparando Lista da pelada: ${pelada.name}`);
-            try {
-                const texto = await gerarTextoListaSemanal(pelada);
-                const conn = await ensureConnection(pelada.id);
-                if (conn.status === 'connected') {
-                    await conn.sock.sendMessage(pelada.whatsappJid, { text: texto });
-                    sleepConnection(pelada.id);
-                }
-            } catch (e) {
-                console.error(`Erro ao disparar automático para ${pelada.id}`, e);
-            }
-        }
+        res.status(500).json({ erro: 'Falha ao enviar mensagem.' });
     }
 });
 

@@ -1,7 +1,7 @@
 {
 "name": "gestor-pelada-bot",
 "version": "1.0.0",
-"description": "Bot de WhatsApp para o aplicativo Gestor Pelada",
+"description": "Bot Multi-Sessão de WhatsApp para o App Gestor Pelada",
 "main": "index.js",
 "scripts": {
 "start": "node index.js"
@@ -18,5 +18,7 @@
 },
 "engines": {
 "node": ">=18.0.0"
-}
+},
+"author": "Seu Nome",
+"license": "ISC"
 }

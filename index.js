@@ -223,6 +223,12 @@ async function sleepConnection(peladaId) {
 // =========================================================================
 // ROTAS DA API DE WHATSAPP
 // =========================================================================
+
+// Rota raiz para o cron-job.org saber que o site está online (Evita erro Cannot GET /)
+app.get('/', (req, res) => {
+    res.status(200).send('🤖 Servidor do Bot Gestor Pelada está Online e Rodando!');
+});
+
 app.post('/api/bot/connect/:peladaId', requireApiKey, async (req, res) => {
     const { peladaId } = req.params;
     const result = await ensureConnection(peladaId);

@@ -279,13 +279,22 @@ app.post('/api/bot/send/:peladaId', requireApiKey, async (req, res) => {
 });
 
 // =========================================================================
-// GERADORES DE TEXTO PARA O BOT E RELÓGIO AUTOMÁTICO (CRON)
+//GERADORES DE TEXTO PARA O BOT E RELÓGIO AUTOMÁTICO (CRON)
 // =========================================================================
 async function getPeladaPlayers(peladaId) {
     if (!db) return [];
     try {
-        const snapshot = await db.collection(`artifacts/${APP_ID}/public/data/players`).where('peladaId', '==', String(peladaId)).get();
-        return snapshot.docs.map(doc => doc.data());
+        // No banco de dados, o peladaId é salvo como NÚMERO, então buscamos como número primeiro!
+        const snapNum = await db.collection(`artifacts/${APP_ID}/public/data/players`).where('peladaId', '==', Number(peladaId)).get();
+        let jogadores = snapNum.docs.map(doc => doc.data());
+        
+        // Garantia extra de segurança: se não achar, tenta buscar como texto
+        if (jogadores.length === 0) {
+            const snapStr = await db.collection(`artifacts/${APP_ID}/public/data/players`).where('peladaId', '==', String(peladaId)).get();
+            jogadores = snapStr.docs.map(doc => doc.data());
+        }
+        
+        return jogadores;
     } catch (e) { return []; }
 }
 

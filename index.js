@@ -181,7 +181,6 @@ async function ensureConnection(peladaId) {
 
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
-            const isIntentional = (statusCode === undefined || statusCode === 1000);
             
             activeSockets.delete(peladaId);
             currentQrCodes.delete(peladaId);
@@ -224,7 +223,7 @@ async function sleepConnection(peladaId) {
 // ROTAS DA API DE WHATSAPP
 // =========================================================================
 
-// Rota raiz para o cron-job.org saber que o site está online (Evita erro Cannot GET /)
+// Rota principal para o cron-job.org manter o servidor acordado (Retorna 200 OK instantâneo)
 app.get('/', (req, res) => {
     res.status(200).send('🤖 Servidor do Bot Gestor Pelada está Online e Rodando!');
 });
@@ -279,16 +278,14 @@ app.post('/api/bot/send/:peladaId', requireApiKey, async (req, res) => {
 });
 
 // =========================================================================
-//GERADORES DE TEXTO PARA O BOT E RELÓGIO AUTOMÁTICO (CRON)
+// GERADORES DE TEXTO PARA O BOT E RELÓGIO AUTOMÁTICO (CRON)
 // =========================================================================
 async function getPeladaPlayers(peladaId) {
     if (!db) return [];
     try {
-        // No banco de dados, o peladaId é salvo como NÚMERO, então buscamos como número primeiro!
         const snapNum = await db.collection(`artifacts/${APP_ID}/public/data/players`).where('peladaId', '==', Number(peladaId)).get();
         let jogadores = snapNum.docs.map(doc => doc.data());
         
-        // Garantia extra de segurança: se não achar, tenta buscar como texto
         if (jogadores.length === 0) {
             const snapStr = await db.collection(`artifacts/${APP_ID}/public/data/players`).where('peladaId', '==', String(peladaId)).get();
             jogadores = snapStr.docs.map(doc => doc.data());
@@ -311,11 +308,10 @@ function obterProximaDataPorDia(gameDayNum) {
 async function gerarTextoListaSemanalBot(pelada) {
     const dataJogo = obterProximaDataPorDia(pelada.gameDay !== undefined ? pelada.gameDay : 3);
     const jogadores = await getPeladaPlayers(pelada.id);
-    const mensalistas = jogadores.filter(p => p.type === 'mensalista').sort((a,b) => a.name.localeCompare(b.name));
-    const isVolley = String(pelada.sport || "futebol") === "volei";
+    const mensalistas = jogadores.filter(p => p.type === 'mensalista').sort((a,b) => String(a.name || "").localeCompare(String(b.name || "")));
+    const isVolley = String(pelada.sport || "futebol").trim().toLowerCase() === "volei";
 
     let texto = `*${pelada.name || "Pelada"} - ${dataJogo}`;
-    // Usando os novos campos de Horário
     if (pelada.startTime && pelada.endTime) {
         texto += ` - ${pelada.startTime} às ${pelada.endTime}`;
     } else if (pelada.time) {
@@ -340,15 +336,24 @@ async function gerarTextoListaSemanalBot(pelada) {
     const max = pelada.maxPlayers ? Number(pelada.maxPlayers) : 18; 
 
     if (isVolley) {
+        if (pelada.dropoutPenaltyActive && pelada.dropoutPenaltyHours && pelada.dropoutPenaltyFee) {
+            texto += `⚠️ *Aviso:* Desistências com menos de ${pelada.dropoutPenaltyHours}h do jogo pagam multa de R$ ${pelada.dropoutPenaltyFee},00.\n\n`;
+        }
         for (let i = 0; i < max; i++) {
             texto += `${i + 1}. ${mensalistas[i] ? `*${mensalistas[i].name}*` : ''}\n`;
         }
     } else {
-        texto += `Goleiros \n`;
+        texto += `*Goleiros*\n`;
+        if (pelada.gkPenaltyActive && pelada.gkPenaltyHours && pelada.gkPenaltyFee) {
+            texto += `🧤 Desistências com menos de ${pelada.gkPenaltyHours}h pagam multa de R$ ${pelada.gkPenaltyFee},00.\n`;
+        }
         const goleiros = mensalistas.filter(p => p.isSpecial);
         for (let i = 0; i < 3; i++) { texto += `${i + 1}- ${goleiros[i] ? `*${goleiros[i].name}*` : ''}\n`; }
         
-        texto += `\nLinha\n\n`;
+        texto += `\n*Linha*\n`;
+        if (pelada.dropoutPenaltyActive && pelada.dropoutPenaltyHours && pelada.dropoutPenaltyFee) {
+            texto += `⚠️ Desistências com menos de ${pelada.dropoutPenaltyHours}h pagam multa de R$ ${pelada.dropoutPenaltyFee},00.\n`;
+        }
         const linha = mensalistas.filter(p => !p.isSpecial);
         const numLinha = max > 3 ? max - 3 : 15;
         let countLinha = 1;
@@ -357,17 +362,6 @@ async function gerarTextoListaSemanalBot(pelada) {
     }
     texto += `\nEspera \n1- \n2- \n3- \n4- \n5- \n`;
 
-    // AVISOS DE MULTA NO BOT AUTOMÁTICO (Linha e Goleiro separados)
-    if (pelada.dropoutPenaltyActive && pelada.dropoutPenaltyHours && pelada.dropoutPenaltyFee) {
-        let label = isVolley ? "Aviso" : "Linha";
-        texto += `\n⚠️ *${label}:* Desistências com menos de ${pelada.dropoutPenaltyHours}h do jogo pagam multa de R$ ${pelada.dropoutPenaltyFee},00.\n`;
-    }
-
-    if (!isVolley && pelada.gkPenaltyActive && pelada.gkPenaltyHours && pelada.gkPenaltyFee) {
-        texto += `🧤 *Goleiros:* Desistências com menos de ${pelada.gkPenaltyHours}h pagam multa de R$ ${pelada.gkPenaltyFee},00.\n`;
-    }
-
-    // INCLUINDO EVENTO/CHURRASCO NO BOT AUTOMÁTICO
     if (pelada.event && pelada.event.isActive) {
         texto += `\n--------------------------------------\n`;
         texto += `🍻 *EVENTO: ${pelada.event.name || 'Churrasco'}*\n`;
@@ -390,8 +384,8 @@ async function gerarTextoRenovacaoBot(pelada) {
     const nomeMes = meses[proximoJogo.getMonth()];
     
     const jogadores = await getPeladaPlayers(pelada.id);
-    const mensalistas = jogadores.filter(p => p.type === 'mensalista').sort((a,b) => a.name.localeCompare(b.name));
-    const isVolley = String(pelada.sport || "futebol") === "volei";
+    const mensalistas = jogadores.filter(p => p.type === 'mensalista').sort((a,b) => String(a.name || "").localeCompare(String(b.name || "")));
+    const isVolley = String(pelada.sport || "futebol").trim().toLowerCase() === "volei";
 
     let texto = `\`\`\`Quem vai continuar/virar mensalista de ${nomeMes}?\`\`\`\n\n`;
     const max = pelada.maxPlayers ? Number(pelada.maxPlayers) : 18; 
@@ -429,12 +423,10 @@ cron.schedule('0 * * * *', async () => {
         
         if (!pelada.whatsappJid) continue;
         
-        // Lê as configurações da pelada (com valores padrão caso o usuário não tenha mexido)
         const gameDay = pelada.gameDay !== undefined ? pelada.gameDay : 3;
         const botSendTime = pelada.botSendTime || "12:00"; 
         const targetHour = parseInt(botSendTime.split(':')[0], 10);
         
-        // Se a hora atual não for a hora configurada para este grupo, pula pro próximo
         if (horaAtual !== targetHour) continue;
 
         const daysWeekly = pelada.botDaysWeekly !== undefined ? pelada.botDaysWeekly : 2;

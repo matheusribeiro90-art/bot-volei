@@ -1,6 +1,6 @@
 require('dotenv').config();
 const express = require('express');
-const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto, fetchLatestBaileysVersion, Browsers } = require('@whiskeysockets/baileys');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
@@ -155,7 +155,6 @@ async function ensureConnection(peladaId) {
     const lockPromise = new Promise(res => { resolveLock = res; });
     connectionLocks.set(peladaId, lockPromise);
 
-    // Trava de segurança: libera o botão após 15 segundos se o WhatsApp demorar
     const timeoutId = setTimeout(() => {
         console.log(`⏳ [${peladaId}] Tempo esgotado aguardando QR Code.`);
         resolveLock();
@@ -165,7 +164,6 @@ async function ensureConnection(peladaId) {
     console.log(`🔄 [${peladaId}] Iniciando processo de conexão...`);
     const { state, saveCreds } = await usePostgresAuthState(peladaId);
 
-    // Busca automaticamente a versão mais atual do WhatsApp Web para não ser bloqueado
     let waVersion = [2, 3000, 1015901307];
     try {
         const { version } = await fetchLatestBaileysVersion();
@@ -181,7 +179,7 @@ async function ensureConnection(peladaId) {
         printQRInTerminal: false,
         syncFullHistory: false,
         markOnlineOnConnect: false,
-        browser: ['Ubuntu', 'Chrome', '20.0.04'],
+        browser: Browsers.macOS('Desktop'),
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -195,7 +193,8 @@ async function ensureConnection(peladaId) {
                 currentQrCodes.set(peladaId, url);
                 clearTimeout(timeoutId);
                 resolveLock();
-            } catch (e) { clearTimeout(timeoutId); resolveLock(); }
+                connectionLocks.delete(peladaId);
+            } catch (e) { clearTimeout(timeoutId); resolveLock(); connectionLocks.delete(peladaId); }
         }
 
         if (connection === 'close') {
@@ -204,15 +203,18 @@ async function ensureConnection(peladaId) {
             
             activeSockets.delete(peladaId);
             currentQrCodes.delete(peladaId);
-            
-            // Se deslogou ou a sessão foi rejeitada (401/403/405/515), limpa o banco para gerar novo QR Code limpo
-            if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403 || statusCode === 405 || statusCode === 515) {
-                console.log(`🚨 [${peladaId}] Sessão inválida ou deslogada. Apagando dados antigos...`);
-                await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
-            }
             clearTimeout(timeoutId);
             resolveLock();
             connectionLocks.delete(peladaId);
+            
+            // Código 515 (restartRequired) acontece logo após ler o QR Code! Não pode apagar o banco, tem que reconectar!
+            if (statusCode === DisconnectReason.restartRequired || statusCode === 515) {
+                console.log(`🔄 [${peladaId}] Reinício solicitado pelo WhatsApp após leitura do QR. Reconectando...`);
+                setTimeout(() => ensureConnection(peladaId), 1000);
+            } else if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403 || statusCode === 405) {
+                console.log(`🚨 [${peladaId}] Sessão inválida ou deslogada. Apagando dados antigos...`);
+                await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
+            }
             
         } else if (connection === 'open') {
             console.log(`✅ [${peladaId}] Conectado com sucesso no WhatsApp!`);
@@ -246,7 +248,6 @@ async function sleepConnection(peladaId) {
 // ROTAS DA API DE WHATSAPP
 // =========================================================================
 
-// Rota principal para o cron-job.org manter o servidor acordado (Retorna 200 OK instantâneo)
 app.get('/', (req, res) => {
     res.status(200).send('🤖 Servidor do Bot Gestor Pelada está Online e Rodando!');
 });

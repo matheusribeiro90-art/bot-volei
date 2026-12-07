@@ -1,6 +1,6 @@
 require('dotenv').config();
 const express = require('express');
-const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, DisconnectReason, BufferJSON, initAuthCreds, proto, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
 const { Pool } = require('pg');
@@ -158,12 +158,23 @@ async function ensureConnection(peladaId) {
     console.log(`🔄 [${peladaId}] Iniciando processo de conexão...`);
     const { state, saveCreds } = await usePostgresAuthState(peladaId);
 
+    // Busca automaticamente a versão mais atual do WhatsApp Web para não ser bloqueado
+    let waVersion = [2, 3000, 1015901307];
+    try {
+        const { version } = await fetchLatestBaileysVersion();
+        waVersion = version;
+        console.log(`📡 [${peladaId}] Usando versão WhatsApp Web: ${waVersion.join('.')}`);
+    } catch (e) {
+        console.warn(`⚠️ [${peladaId}] Falha ao buscar versão recente, usando fallback.`);
+    }
+
     const sock = makeWASocket({
+        version: waVersion,
         auth: state,
         printQRInTerminal: false,
         syncFullHistory: false,
         markOnlineOnConnect: false,
-        browser: ['Gestor Pelada', 'Desktop', '2.0.0'],
+        browser: ['Ubuntu', 'Chrome', '20.0.04'],
     });
 
     sock.ev.on('creds.update', saveCreds);
@@ -181,12 +192,14 @@ async function ensureConnection(peladaId) {
 
         if (connection === 'close') {
             const statusCode = lastDisconnect?.error?.output?.statusCode;
+            console.log(`⚠️ [${peladaId}] Conexão fechada. Código: ${statusCode}`);
             
             activeSockets.delete(peladaId);
             currentQrCodes.delete(peladaId);
             
-            if (statusCode === DisconnectReason.loggedOut) {
-                console.log(`🚨 [${peladaId}] Deslogado. Apagando dados...`);
+            // Se deslogou ou a sessão foi rejeitada (401/403/405), limpa o banco para gerar novo QR Code limpo
+            if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403 || statusCode === 405) {
+                console.log(`🚨 [${peladaId}] Sessão inválida ou deslogada. Apagando dados antigos...`);
                 await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
             }
             resolveLock();

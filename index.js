@@ -155,6 +155,13 @@ async function ensureConnection(peladaId) {
     const lockPromise = new Promise(res => { resolveLock = res; });
     connectionLocks.set(peladaId, lockPromise);
 
+    // Trava de segurança: libera o botão após 15 segundos se o WhatsApp demorar
+    const timeoutId = setTimeout(() => {
+        console.log(`⏳ [${peladaId}] Tempo esgotado aguardando QR Code.`);
+        resolveLock();
+        connectionLocks.delete(peladaId);
+    }, 15000);
+
     console.log(`🔄 [${peladaId}] Iniciando processo de conexão...`);
     const { state, saveCreds } = await usePostgresAuthState(peladaId);
 
@@ -186,8 +193,9 @@ async function ensureConnection(peladaId) {
             try {
                 const url = await QRCode.toDataURL(qr);
                 currentQrCodes.set(peladaId, url);
+                clearTimeout(timeoutId);
                 resolveLock();
-            } catch (e) { resolveLock(); }
+            } catch (e) { clearTimeout(timeoutId); resolveLock(); }
         }
 
         if (connection === 'close') {
@@ -197,11 +205,12 @@ async function ensureConnection(peladaId) {
             activeSockets.delete(peladaId);
             currentQrCodes.delete(peladaId);
             
-            // Se deslogou ou a sessão foi rejeitada (401/403/405), limpa o banco para gerar novo QR Code limpo
-            if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403 || statusCode === 405) {
+            // Se deslogou ou a sessão foi rejeitada (401/403/405/515), limpa o banco para gerar novo QR Code limpo
+            if (statusCode === DisconnectReason.loggedOut || statusCode === 401 || statusCode === 403 || statusCode === 405 || statusCode === 515) {
                 console.log(`🚨 [${peladaId}] Sessão inválida ou deslogada. Apagando dados antigos...`);
                 await pool.query('DELETE FROM whatsapp_auth WHERE id LIKE $1;', [`${peladaId}_%`]);
             }
+            clearTimeout(timeoutId);
             resolveLock();
             connectionLocks.delete(peladaId);
             
@@ -211,6 +220,7 @@ async function ensureConnection(peladaId) {
             activeSockets.set(peladaId, sock);
             
             sock.sendPresenceUpdate('unavailable');
+            clearTimeout(timeoutId);
             resolveLock();
             connectionLocks.delete(peladaId);
         }

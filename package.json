@@ -7,7 +7,7 @@
 "start": "node index.js"
 },
 "dependencies": {
-"@whiskeysockets/baileys": "^6.7.9",
+"@whiskeysockets/baileys": "latest",
 "cors": "^2.8.5",
 "dotenv": "^16.4.5",
 "express": "^4.21.1",
@@ -19,6 +19,6 @@
 "engines": {
 "node": ">=18.0.0"
 },
-"author": "Seu Nome",
+"author": "Gestor Pelada",
 "license": "ISC"
 }
